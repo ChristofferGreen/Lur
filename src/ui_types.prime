@@ -66,6 +66,7 @@ HitKind {
   setSignCancel
   setSignPage
   setServer
+  setShelf
   setDone
 }
 
@@ -126,6 +127,8 @@ SourceState() {
   // Why it is offline, for the message under the header, and what to try (the settings window shows both).
   [String mut] problem{String{}}
   [String mut] hint{String{}}
+  // Its library is still being read: what is there so far can be used.
+  [bool mut] loading{false}
   // The open parts of its tree in the sources panel.
   [bool mut] playlistsOpen{true}
   [bool mut] albumsOpen{false}

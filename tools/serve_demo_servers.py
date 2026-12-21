@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Serves the fixtures of make_demo_servers.py over real HTTP, so the macOS app can be tried against a stand-in Plex
 and Jellyfin server (both on the one address). A request is answered with the fixture file the headless backend of
-PrimeStruct would pick for its URL; a request for a track's audio (`/library/parts/...` of Plex, `/Audio/.../stream`
+PrimeStruct would pick for its URL, and a request for a page of a list (X-Plex-Container-Start and -Size of Plex,
+StartIndex and Limit of Jellyfin) with that part of the list and how long the whole is; a request for a track's audio (`/library/parts/...` of Plex, `/Audio/.../stream`
 of Jellyfin) is answered with one of the audio files under AUDIO_DIR, byte ranges included, since the fixtures hold
 no sound.
 
@@ -13,7 +14,8 @@ any API key.
 
 It also stands in for plex.tv, so that "Sign in with Plex" can be tried without an account: it hands out a sign-in
 code, its /auth page signs the demo account in when the browser opens it, and it lists three servers, of which the
-first is this one and the other two do not answer. Lur asks it instead of plex.tv while its preference
+first is this one (with an address that never answers listed before the one that does) and the other two do not
+answer. Lur asks it instead of plex.tv while its preference
 plexTvLocalPort names the port:
 
     defaults write com.christoffergreen.lur plexTvLocalPort -int PORT
@@ -45,9 +47,10 @@ def plex_pin(signed_in):
             "authToken": ACCOUNT_TOKEN if signed_in else None}
 
 
-def plex_resources(here, away):
-    """What plex.tv lists for the demo account: a server of its own at the address `here`, one that is shared with
-    it and one that is off (both at `away`), and a player, which is no server."""
+def plex_resources(here, away, silent=None):
+    """What plex.tv lists for the demo account: a server of its own at the address `here` (after `silent`, if
+    given: an address on its home network that never answers, as a server lists one of a network the player is not on), one that is
+    shared with it and one that is off (both at `away`), and a player, which is no server."""
     def connection(address, local):
         parts = urllib.parse.urlsplit(address)
         return {"protocol": parts.scheme, "address": parts.hostname, "port": parts.port, "uri": address,
@@ -58,10 +61,14 @@ def plex_resources(here, away):
                 "sourceTitle": owner, "presence": present, "accessToken": "demo",
                 "connections": [connection(address, local)]}
 
+    home = server("Living Room NAS", True, None, True, here, False)
+    if silent:
+        home["connections"].insert(0, connection(silent, True))
+
     return [
         {"name": "Kitchen speaker", "product": "Plexamp", "provides": "client,player", "owned": True,
          "sourceTitle": None, "presence": True, "accessToken": "demo", "connections": []},
-        server("Living Room NAS", True, None, True, here, True),
+        home,
         server("Studio Mac mini", False, "Ann", True, away, False),
         server("Cabin", True, None, False, away, False),
     ]
@@ -69,6 +76,47 @@ def plex_resources(here, away):
 AUDIO_TYPES = {".flac": "audio/flac", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
                ".wav": "audio/wav"}
 SECRETS = ("api_key=", "X-Plex-Token=")
+# The parameters that ask for a page of a list: where it starts, and how long it is.
+PAGING = {"X-Plex-Container-Start": "start", "X-Plex-Container-Size": "size", "StartIndex": "start", "Limit": "size"}
+# Fixtures that were cut into pages, parsed once: a library can be large.
+LISTS = {}
+
+
+def paging_of(target):
+    """A request target without its paging parameters, and the page it asks for: (target, start, size), start and
+    size None when it asks for none."""
+    path, mark, query = target.partition("?")
+    asked, kept = {}, []
+    for part in query.split("&"):
+        name, _, value = part.partition("=")
+        if name in PAGING and value.isdigit():
+            asked[PAGING[name]] = int(value)
+        elif part:
+            kept.append(part)
+    return path + ("?" + "&".join(kept) if kept else ""), asked.get("start"), asked.get("size")
+
+
+def page_of(file, start, size):
+    """The fixture `file` (a list in Plex's or Jellyfin's shape) cut down to the page asked for, as bytes; None when
+    it holds no list."""
+    if file not in LISTS:
+        try:
+            with open(file) as source:
+                LISTS[file] = json.load(source)
+        except ValueError:
+            LISTS[file] = None
+    whole = LISTS[file]
+    start = start or 0
+    if isinstance(whole, dict) and isinstance(whole.get("MediaContainer", {}).get("Metadata"), list):
+        items = whole["MediaContainer"]["Metadata"]
+        part = items[start:start + size] if size is not None else items[start:]
+        container = dict(whole["MediaContainer"], size=len(part), totalSize=len(items), offset=start, Metadata=part)
+        return json.dumps({"MediaContainer": container}).encode()
+    if isinstance(whole, dict) and isinstance(whole.get("Items"), list):
+        items = whole["Items"]
+        part = items[start:start + size] if size is not None else items[start:]
+        return json.dumps(dict(whole, Items=part, TotalRecordCount=len(items), StartIndex=start)).encode()
+    return None
 
 
 def fixture_for(root, target):
@@ -137,8 +185,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.headers.get("X-Plex-Token") != ACCOUNT_TOKEN:
                 self.send_error(401)
                 return True
-            # Port 9 is where nothing listens: the two servers that are away refuse at once.
-            servers = plex_resources("http://127.0.0.1:%d" % self.port, "http://127.0.0.1:9")
+            # Port 9 is where nothing listens: the two servers that are away refuse at once. 10.255.255.1 is an
+            # address nothing answers at, so asking it only ends when Lur gives up on it.
+            servers = plex_resources("http://127.0.0.1:%d" % self.port, "http://127.0.0.1:9",
+                                     "http://10.255.255.1:32400")
             self.send_bytes(200, "application/json", json.dumps(servers).encode(), body)
         else:
             return False
@@ -155,9 +205,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             wanted = [file for file in self.audio if file.endswith(os.path.splitext(path)[1])] or self.audio
             file = wanted[sum(path.encode()) % len(wanted)]
             return self.send_file(file, AUDIO_TYPES[os.path.splitext(file)[1].lower()], body)
-        file = fixture_for(self.root, self.path)
+        # A fixture of the very page asked for wins; else the page is cut out of the whole list's.
+        plain, start, size = paging_of(self.path)
+        file = fixture_for(self.root, self.path) if os.path.isfile(fixture_for(self.root, self.path) or "") else None
+        exact = file is not None and file != fixture_for(self.root, plain)
+        if file is None:
+            file = fixture_for(self.root, plain)
         if file is None:
             return self.send_error(404)
+        if not exact and (start is not None or size is not None):
+            page = page_of(file, start, size)
+            if page is not None:
+                return self.send_bytes(200, "application/json", page, body)
         with open(file, "rb") as source:
             start = source.read(8)
         kind = "image/png" if start.startswith(b"\x89PNG") else "application/json"

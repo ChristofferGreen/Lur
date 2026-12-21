@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Writes HTTP fixtures that stand in for a Plex and a Jellyfin server in headless demo sessions, over the albums of
-make_demo_library.py: Plex ("Living Room NAS") holds every album and the playlist Deep Focus; Jellyfin ("Media PC")
-holds five albums and the playlist Late Night Drive. They also stand in for plex.tv signing the demo account in and
+make_demo_library.py: Plex ("Living Room NAS") holds every album, in two music libraries (Music and Electronic, beside
+a library of films, which is none of Lur's business), and the playlist Deep Focus; Jellyfin ("Media PC") holds five
+albums and the playlist Late Night Drive. A list is written whole: Lur asks for it a page at a time, a fixture answers
+every page with all of it, and serve_demo_servers.py cuts the pages out. They also stand in for plex.tv signing the demo account in and
 listing its servers (see serve_demo_servers.py). PrimeStruct's headless backend answers a request with the file at
 the URL's path, or the file for its path and query (docs/architecture/NativeUiPlan.md section 20).
 
@@ -18,6 +20,8 @@ from make_demo_library import ALBUMS, safe  # noqa: E402
 from serve_demo_servers import PIN_ID, plex_pin, plex_resources  # noqa: E402
 
 JELLYFIN_ALBUMS = [0, 2, 5, 6, 7]
+# The albums of the Plex server's second music library; the others are in the first.
+ELECTRONIC = [3, 6]
 DEEP_FOCUS = [[6, 0], [6, 2], [0, 2], [2, 1], [5, 3], [6, 5], [0, 7], [2, 0], [2, 3], [11, 1], [5, 1]]
 LATE_NIGHT = [[6, 2], [7, 0], [2, 6], [0, 3], [6, 5], [5, 4]]
 
@@ -59,11 +63,15 @@ def main():
     shutil.rmtree(root, ignore_errors=True)
     # Plex.
     write(root, "index", {"MediaContainer": {"friendlyName": "Living Room NAS"}})
-    write(root, "library/sections/index",
-          {"MediaContainer": {"Directory": [{"key": "1", "type": "artist", "title": "Music"}]}})
+    write(root, "library/sections/index", {"MediaContainer": {"Directory": [
+        {"key": "1", "type": "artist", "title": "Music", "uuid": "demo-music"},
+        {"key": "2", "type": "movie", "title": "Films", "uuid": "demo-films"},
+        {"key": "3", "type": "artist", "title": "Electronic", "uuid": "demo-electronic"}]}})
     write(root, "library/sections/1/all",
-          {"MediaContainer": {"Metadata": [plex_track(a, t) for a in range(len(ALBUMS))
+          {"MediaContainer": {"Metadata": [plex_track(a, t) for a in range(len(ALBUMS)) if a not in ELECTRONIC
                                            for t in range(len(ALBUMS[a][8]))]}})
+    write(root, "library/sections/3/all",
+          {"MediaContainer": {"Metadata": [plex_track(a, t) for a in ELECTRONIC for t in range(len(ALBUMS[a][8]))]}})
     write(root, "playlists/index", {"MediaContainer": {"Metadata": [
         {"ratingKey": "900", "title": "Deep Focus", "leafCount": len(DEEP_FOCUS)}]}})
     write(root, "playlists/900/items",
@@ -87,11 +95,12 @@ def main():
     # Jellyfin.
     write(root, "System/Info/Public", {"ServerName": "Media PC"})
     write(root, "Users/Me", {"Id": "u1", "Name": "demo"})
-    write(root, "Users/u1/Items__IncludeItemTypes_Audio_Recursive_true_Fields_MediaSources_Genres",
+    # The tracks answer every question about the user's items but the one a file of its own answers (the playlists).
+    write(root, "Users/u1/Items",
           {"Items": [jellyfin_track(a, t) for a in JELLYFIN_ALBUMS for t in range(len(ALBUMS[a][8]))]})
     write(root, "Users/u1/Items__IncludeItemTypes_Playlist_Recursive_true",
           {"Items": [{"Id": "p1", "Name": "Late Night Drive", "MediaType": "Audio"}]})
-    write(root, "Playlists/p1/Items__UserId_u1", {"Items": [jellyfin_track(a, t) for a, t in LATE_NIGHT]})
+    write(root, "Playlists/p1/Items", {"Items": [jellyfin_track(a, t) for a, t in LATE_NIGHT]})
 
 
 if __name__ == "__main__":

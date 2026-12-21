@@ -5,6 +5,7 @@
 import /std/collections/*
 import /std/text/*
 import /std/text/view/*
+import /std/text/string_map/*
 
 // Where a track comes from. Local files are read from the music folder; Plex and Jellyfin stream from a server.
 // Services that keep their audio to their own apps (Spotify, Apple Music, YouTube Music) are not sources.
@@ -93,6 +94,8 @@ Track() {
   [bool mut] transcode{false}
   // Where the cover of its album may be found: a file, or a URL to download.
   [String mut] artLocation{String{}}
+  // Which of its source's libraries it is from (a Plex library's number), 0 where a source has just one.
+  [i32 mut] shelf{0}
   // Filled by `Library.index`.
   [i32 mut] albumIndex{-1}
 }
@@ -266,27 +269,18 @@ Library() {
   [vector<i32> mut] sortedAlbums{vector<i32>()}
   [vector<String> mut] artists{vector<String>()}
   [vector<i32> mut] artistSources{vector<i32>()}
+  // Where each track and album is, by key: libraries hold tens of thousands, and a playlist asks for every entry.
+  [StringMap<i32> mut] trackAt{StringMap<i32>{}}
+  [StringMap<i32> mut] albumAt{StringMap<i32>{}}
 
   [i32 effects(heap_alloc)]
   findTrack([StringView] key) {
-    [mut] found{-1}
-    for([i32 mut] i{0}; i < this.tracks.count() && found < 0; ++i) {
-      if(this.tracks[i].key.view().equals(key)) {
-        found = i
-      }
-    }
-    return(found)
+    return(this.trackAt.getOr(key, -1))
   }
 
   [i32 effects(heap_alloc)]
   findAlbum([StringView] key) {
-    [mut] found{-1}
-    for([i32 mut] i{0}; i < this.albums.count() && found < 0; ++i) {
-      if(this.albums[i].key.view().equals(key)) {
-        found = i
-      }
-    }
-    return(found)
+    return(this.albumAt.getOr(key, -1))
   }
 
   // Adds a track, or replaces the one with the same key.
@@ -296,17 +290,26 @@ Library() {
     if(at >= 0) {
       this.tracks[at] = track
     } else {
+      this.trackAt.insert(track.key.view(), this.tracks.count())
       this.tracks.push(track)
     }
   }
 
-  // Forgets every track of `source`.
+  // Forgets every track of `source`; with `shelf` above 0, only those of that library of it.
   [mut effects(heap_alloc)]
   dropSource([SourceKind] source) {
+    this.dropShelf(source, 0)
+  }
+
+  [mut effects(heap_alloc)]
+  dropShelf([SourceKind] source, [i32] shelf) {
     [vector<Track> mut] kept{vector<Track>()}
+    this.trackAt.clear()
     for([i32 mut] i{0}; i < this.tracks.count(); ++i) {
-      if(this.tracks[i].source != source) {
-        kept.push(this.tracks[i])
+      [Track] track{this.tracks[i]}
+      if(track.source != source || (shelf > 0 && track.shelf != shelf)) {
+        this.trackAt.insert(track.key.view(), kept.count())
+        kept.push(track)
       }
     }
     this.tracks = kept
@@ -321,16 +324,22 @@ Library() {
   [mut effects(heap_alloc)]
   index() {
     [vector<Album> mut] old{this.albums}
+    [StringMap<i32> mut] oldAt{this.albumAt}
     this.albums = vector<Album>()
+    this.albumAt = StringMap<i32>{}
+    // Each track's place inside its album: disc, then number.
+    [vector<i32> mut] orders{vector<i32>()}
     for([i32 mut] i{0}; i < this.tracks.count(); ++i) {
-      [mut] key{stringFromI32(source_code(this.tracks[i].source))}
+      [Track] track{this.tracks[i]}
+      orders.push(track.disc * 1000 + track.number)
+      [mut] key{stringFromI32(source_code(track.source))}
       key.append(":")
-      [mut] artist{this.tracks[i].albumArtist}
+      [mut] artist{track.albumArtist}
       if(artist.count() == 0) {
-        artist = this.tracks[i].artist
+        artist = track.artist
       }
       [String] artistKey{artist.view().toAsciiLower()}
-      [String] albumKey{this.tracks[i].album.view().toAsciiLower()}
+      [String] albumKey{track.album.view().toAsciiLower()}
       key = key + artistKey
       key.append("/")
       key = key + albumKey
@@ -338,26 +347,27 @@ Library() {
       if(at < 0) {
         [mut] album{Album{}}
         album.key = key
-        album.source = this.tracks[i].source
-        album.title = this.tracks[i].album
+        album.source = track.source
+        album.title = track.album
         album.artist = artist
-        album.year = this.tracks[i].year
-        album.genre = this.tracks[i].genre
-        album.artLocation = this.tracks[i].artLocation
+        album.year = track.year
+        album.genre = track.genre
+        album.artLocation = track.artLocation
         // Keep a cover that was already loaded.
-        for([i32 mut] o{0}; o < old.count(); ++o) {
-          if(old[o].key.view().equals(key.view())) {
-            album.image = old[o].image
-            album.imageTried = old[o].imageTried
-            album.accent = old[o].accent
-          }
+        [i32] was{oldAt.getOr(key.view(), -1)}
+        if(was >= 0) {
+          [Album] before{old[was]}
+          album.image = before.image
+          album.imageTried = before.imageTried
+          album.accent = before.accent
         }
+        at = this.albums.count()
+        this.albumAt.insert(key.view(), at)
         this.albums.push(album)
-        at = this.albums.count() - 1
       }
       this.tracks[i].albumIndex = at
       this.albums[at].count = this.albums[at].count + 1
-      this.albums[at].duration = this.albums[at].duration + this.tracks[i].duration
+      this.albums[at].duration = this.albums[at].duration + track.duration
     }
     // Counting sort of the tracks by album, then insertion sort inside each album by disc and number.
     [mut] first{0}
@@ -380,9 +390,10 @@ Library() {
     }
     for([i32 mut] a{0}; a < this.albums.count(); ++a) {
       [i32] start{this.albums[a].first}
-      for([i32 mut] j{1}; j < this.albums[a].count; ++j) {
+      [i32] count{this.albums[a].count}
+      for([i32 mut] j{1}; j < count; ++j) {
         [mut] k{j}
-        while(k > 0 && this.trackOrder(this.albumTracks[start + k]) < this.trackOrder(this.albumTracks[start + k - 1])) {
+        while(k > 0 && orders[this.albumTracks[start + k]] < orders[this.albumTracks[start + k - 1]]) {
           [i32] swap{this.albumTracks[start + k]}
           this.albumTracks[start + k] = this.albumTracks[start + k - 1]
           this.albumTracks[start + k - 1] = swap
@@ -392,11 +403,6 @@ Library() {
     }
     this.sortAlbums()
     this.collectArtists()
-  }
-
-  [i32 effects(none)]
-  trackOrder([i32] track) {
-    return(this.tracks[track].disc * 1000 + this.tracks[track].number)
   }
 
   // Albums by title (a merge sort: libraries hold thousands).
@@ -419,17 +425,19 @@ Library() {
     [vector<String> mut] names{vector<String>()}
     [vector<i32> mut] sources{vector<i32>()}
     [vector<String> mut] keys{vector<String>()}
+    [StringMap<i32> mut] seen{StringMap<i32>{}}
     for([i32 mut] a{0}; a < this.albums.count(); ++a) {
-      [mut] seen{false}
-      for([i32 mut] n{0}; n < names.count() && !seen; ++n) {
-        if(sources[n] == source_code(this.albums[a].source) && names[n].view().equalsIgnoreAsciiCase(this.albums[a].artist.view())) {
-          seen = true
-        }
-      }
-      if(!seen) {
-        names.push(this.albums[a].artist)
-        sources.push(source_code(this.albums[a].source))
-        keys.push(sort_key(this.albums[a].artist.view()))
+      [Album] album{this.albums[a]}
+      [i32] source{source_code(album.source)}
+      [mut] key{stringFromI32(source)}
+      key.append(":")
+      [String] lower{album.artist.view().toAsciiLower()}
+      key = key + lower
+      if(!seen.contains(key.view())) {
+        seen.insert(key.view(), names.count())
+        names.push(album.artist)
+        sources.push(source)
+        keys.push(sort_key(album.artist.view()))
       }
     }
     [vector<i32> mut] order{vector<i32>()}

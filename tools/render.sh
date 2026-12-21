@@ -33,8 +33,9 @@ SCRIPT="$SCRIPT;down:100:792;up:100:792;tick:2;snap:10-albums"
 SCRIPT="$SCRIPT;down:504:275;up:504:275;tick:2;snap:11-collapsed"
 # The Sources window (Settings…, command 1) is the second canvas; its second field is the Plex address.
 SCRIPT="$SCRIPT;command:1;canvas:2;focus:2;tick:2;snap:12-sources"
-# Forget the Plex server and sign in to Plex instead: the demo account has three servers to choose from.
-SCRIPT="$SCRIPT;down:340:276;up:340:276;tick:2;down:420:276;up:420:276;tick:60;move:200:192;tick:1;snap:13-plex-servers"
+# Forget the Plex server (its button is a row lower while the card lists the server's two music libraries) and sign
+# in to Plex instead: the demo account has three servers to choose from.
+SCRIPT="$SCRIPT;down:340:304;up:340:304;tick:2;down:420:276;up:420:276;tick:60;move:200:192;tick:1;snap:13-plex-servers"
 SCRIPT="$SCRIPT;quit"
 
 mkdir -p out/renders

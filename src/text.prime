@@ -253,3 +253,21 @@ save_text_prefs([String] musicFolder, [String] plexUrl, [String] plexToken, [Str
   ps_ui_pref_list_clear("jellyfinKey")
   ps_ui_pref_list_add("jellyfinKey", jellyfinKey)
 }
+
+// How many tracks a server is asked for at a time: an answer of this size is read in less than a frame.
+[i32 effects(none)]
+page_size() {
+  return(100)
+}
+
+// Whether an answer of this kind was a question that waited in line (see `Lur.enqueue`).
+[bool effects(none)]
+job_kind([i32] kind) {
+  return(kind == 11 || kind == 13 || kind == 19 || kind == 21 || kind == 23)
+}
+
+// The number that is part `index` of a key whose parts have '|' between them, 0 for none.
+[i32 effects(heap_alloc)]
+part_number([StringView] key, [i32] index) {
+  return(convert<i32>(key.splitPart(stringFrom("|").view(), index).trim().parseI64Or(0)))
+}

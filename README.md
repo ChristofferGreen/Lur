@@ -66,12 +66,15 @@ preferences.
 
 - **Plex:** press **Sign in with Plex**. Plex's own sign-in page opens in the browser (the password is typed there,
   never in Lur); once you are through, Lur lists the servers of the account, asks which one when there are several,
-  and tries that server's addresses (on this network first, then from outside, then Plex's relay) until one answers.
+  and asks all of that server's addresses at once, keeping the best that answers (on this network before from
+  outside, before Plex's relay), so an address that is silent from where you are costs no wait.
   What it keeps is that address and the server's token, the same two things that can be typed by hand: the server
   address and an `X-Plex-Token`
   ([how to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)).
   Cancel, Escape or closing the window gives a sign-in up. Plex playlists show up read-only; add music to Lur's own
   playlists.
+- **Plex libraries:** a server with more than one music library shows them as a row of ticked boxes in its card, each
+  with its track count. Untick one to leave it out (audiobooks, say); the choice is remembered per library.
 - **Jellyfin:** the server address and an API key from the dashboard (Administration → API Keys). A key belongs to no
   user, so Lur reads the library of the first user the server lists.
 
@@ -79,6 +82,16 @@ An address can be typed short: `192.168.1.10` becomes `http://192.168.1.10:32400
 (the usual ports, added when neither `http://` nor a port is typed); a path after the host is dropped. A whole Plex link
 pasted into the token field leaves just its `X-Plex-Token`. The first question to a server waits 8 seconds for an
 answer.
+
+A server's library is read 100 tracks at a time, two requests at once, so the player stays usable meanwhile: what has
+arrived can be browsed and played, the source's header says how far it is ("Reading 40%") and so does its card in
+Settings. If a server feels slow, Lur can write down how long each of its answers took (their kind, size and time,
+never an address, a token or a name), in `~/Library/Application Support/Lur/trace.txt`:
+
+```sh
+defaults write com.christoffergreen.lur trace -bool true
+defaults delete com.christoffergreen.lur trace    # stop
+```
 
 Local servers over plain `http://` need the app to allow local networking; the bundle's `Info.plist` sets
 `NSAllowsLocalNetworking`.
@@ -106,8 +119,8 @@ python3 tools/serve_demo_servers.py out/fixtures ~/Music/some-album 18400
 Then enter `127.0.0.1:18400` for both servers in Settings, with any token and key.
 
 The same script stands in for plex.tv, to try Sign in with Plex without an account: its sign-in page signs a demo
-account in as soon as the browser opens it, and the account has three servers, of which only the first answers. Lur
-asks it instead of plex.tv while the preference `plexTvLocalPort` names its port:
+account in as soon as the browser opens it, and the account has three servers, of which only the first answers (at
+the second of its two addresses). Lur asks it instead of plex.tv while the preference `plexTvLocalPort` names its port:
 
 ```sh
 defaults write com.christoffergreen.lur plexTvLocalPort -int 18400
