@@ -30,7 +30,8 @@ def album_key(album):
 
 
 def main():
-    data, library = sys.argv[1], os.path.abspath(sys.argv[2])
+    # The library is named as it was given, since a track's key is its path as Lur finds it under its music folder.
+    data, library = sys.argv[1], sys.argv[2]
     os.makedirs(data, exist_ok=True)
     lines = []
     for pid, name, _ in PLAYLISTS:

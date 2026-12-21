@@ -185,16 +185,62 @@ Lur() {
   [vector<String> mut] requestKeys{vector<String>()}
   [u64 mut] scan{0}
   [vector<Track> mut] scanned{vector<Track>()}
-  // The settings window and its controls; 0 while it is closed.
+  // The settings window (0 while it is closed): its canvas, the spots of its last frame and its pointer.
   [bool mut] settingsRequested{false}
   [u64 mut] settingsWindow{0}
+  [Painter mut] settingsPaint{Painter{}}
+  [vector<Hit> mut] settingsHits{vector<Hit>()}
+  [f64 mut] settingsX{-1.0f64}
+  [f64 mut] settingsY{-1.0f64}
+  [HitKind mut] settingsPressed{HitKind.none}
+  [i32 mut] settingsPressedIndex{0}
+  // The text fields on it, made once: a token has a field that hides it and one that shows it. `settingsFocus` is
+  // the one with the keyboard.
   [u64 mut] musicField{0}
-  [u64 mut] chooseButton{0}
   [u64 mut] plexUrlField{0}
   [u64 mut] plexTokenField{0}
+  [u64 mut] plexTokenShown{0}
   [u64 mut] jellyfinUrlField{0}
   [u64 mut] jellyfinKeyField{0}
-  [u64 mut] saveButton{0}
+  [u64 mut] jellyfinKeyShown{0}
+  [bool mut] plexReveal{false}
+  [bool mut] jellyfinReveal{false}
+  [u64 mut] settingsFocus{0}
+  // What the fields hold as it is typed; Connect makes it the source's setting.
+  [String mut] draftFolder{String{}}
+  [String mut] draftPlexUrl{String{}}
+  [String mut] draftPlexToken{String{}}
+  [String mut] draftJellyfinUrl{String{}}
+  [String mut] draftJellyfinKey{String{}}
+  // Where each source's switch is on its way from off (0) to on (1).
+  [vector<f64> mut] switchGlide{vector<f64>()}
+  // Signing in to Plex in the browser, so that nobody has to find a token. `plexSign` is how far it is: 0 not
+  // signing in, 1 asking plex.tv for a sign-in code, 2 waiting for the user in the browser (plex.tv is asked now and
+  // then whether they are through), 3 asking for the account's servers, 4 the user chooses among several, 5 finding
+  // an address of the chosen one that answers. Every attempt has a number, `plexSignRun`, and an answer to an
+  // attempt that was given up is ignored. `plexClient` is what Lur is called to Plex.
+  [i32 mut] plexSign{0}
+  [i32 mut] plexSignRun{0}
+  [String mut] plexClient{String{}}
+  [String mut] plexPinId{String{}}
+  [String mut] plexPinCode{String{}}
+  [f64 mut] plexPinUntil{0.0f64}
+  [f64 mut] plexPollAt{0.0f64}
+  [bool mut] plexPolling{false}
+  [String mut] plexAccountToken{String{}}
+  // The account's servers: the name, a note (whose it is), its token, and its addresses, best first, with a space
+  // after each. `plexPick` is the chosen one, `plexProbeLinks` its addresses and `plexProbe` the one being tried.
+  [vector<String> mut] plexServerNames{vector<String>()}
+  [vector<String> mut] plexServerNotes{vector<String>()}
+  [vector<String> mut] plexServerTokens{vector<String>()}
+  [vector<String> mut] plexServerLinks{vector<String>()}
+  [i32 mut] plexPick{0}
+  [vector<String> mut] plexProbeLinks{vector<String>()}
+  [i32 mut] plexProbe{0}
+  [f64 mut] plexListScroll{0.0f64}
+  // What went wrong with the last sign-in, and what to try.
+  [String mut] plexSignProblem{String{}}
+  [String mut] plexSignHint{String{}}
 
   // --- Lookups ------------------------------------------------------------------------------------------------
 
@@ -755,8 +801,48 @@ Lur() {
     if(this.flash.count() > 0 && now > this.flashUntil) {
       this.flash = String{}
     }
+    // A source that is connecting shows it, and the switches of the settings window slide.
+    [bool mut] busy{false}
+    for([i32 mut] s{0}; s < this.sources.count(); ++s) {
+      if(this.sources[s].status == SourceStatus.connecting) {
+        busy = true
+      }
+      [f64 mut] target{0.0f64}
+      if(this.sources[s].on) {
+        target = 1.0f64
+      }
+      [f64] at{this.switchGlide[s]}
+      if(this.settingsWindow == 0u64) {
+        this.switchGlide[s] = target
+      } else {
+        if(at < target) {
+          this.switchGlide[s] = least(target, at + step / 0.14f64)
+          busy = true
+        }
+        if(at > target) {
+          this.switchGlide[s] = most(target, at - step / 0.14f64)
+          busy = true
+        }
+      }
+    }
+    // A sign-in to Plex shows that it is going on, and while the user is in the browser plex.tv is asked now and
+    // then whether they are through.
+    if(this.plexSign != 0 && this.plexSign != 4) {
+      busy = true
+    }
+    if(this.plexSign == 2) {
+      if(now > this.plexPinUntil) {
+        this.plexSignFailed(stringFrom("That sign-in ran out of time."), stringFrom("Press Sign in to start again."))
+      } else {
+        if(!this.plexPolling && now >= this.plexPollAt) {
+          this.plexPolling = true
+          this.trackRequest(http_get(this.plexTv() + stringFrom("/api/v2/pins/") + own(this.plexPinId),
+                                     this.plexTvHeaders()), 16, stringFromI32(this.plexSignRun))
+        }
+      }
+    }
     [bool] animating{playing || (this.vinylOut < 1.0f64 && this.current >= 0) || (this.artShown > 0.0f64 && !overArt) ||
-                     this.flash.count() > 0 || this.playback == PlaybackState.loading}
+                     this.flash.count() > 0 || this.playback == PlaybackState.loading || busy}
     if(!animating && this.timerOn) {
       this.timer.stop()
       this.timerOn = false
@@ -841,6 +927,9 @@ Lur() {
     // The window's edge: lit at the top and left.
     this.paint.bevel(0.0f64, 0.0f64, this.width, this.height, 0x4a4d57ffu64, 0x101114ffu64)
     this.paint.canvas.end()
+    if(this.settingsWindow != 0u64) {
+      this.drawSettings()
+    }
   }
 
   [mut effects(heap_alloc)]
@@ -3223,6 +3312,7 @@ Lur() {
   [mut effects(heap_alloc)]
   connectSource([i32] s) {
     this.sources[s].problem = String{}
+    this.sources[s].hint = String{}
     this.sources[s].status = SourceStatus.connecting
     this.ensureTimer()
     if(s == 0) {
@@ -3250,7 +3340,10 @@ Lur() {
         this.sources[1].server = host_of(this.plexUrl.view())
       }
       this.sources[1].serverMeta = stringFrom("Plex Media Server")
+      // The first question finds out whether the server is there: it does not wait long.
+      http_set_timeout(8.0f64)
       this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/"), this.plexHeaders()), 14, String{})
+      http_set_timeout(30.0f64)
     }
     if(s == 2) {
       if(this.jellyfinUrl.count() == 0 || this.jellyfinKey.count() == 0) {
@@ -3263,16 +3356,18 @@ Lur() {
         this.sources[2].server = host_of(this.jellyfinUrl.view())
       }
       this.sources[2].serverMeta = stringFrom("Jellyfin")
+      http_set_timeout(8.0f64)
       this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/System/Info/Public"), this.jellyfinHeaders()), 24,
                         String{})
       this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users/Me"), this.jellyfinHeaders()), 20, String{})
+      http_set_timeout(30.0f64)
     }
   }
 
   [String effects(heap_alloc)]
   plexHeaders() {
-    [mut] headers{stringFrom("Accept: application/json\nX-Plex-Product: Lur\nX-Plex-Client-Identifier: lur-player\n")}
-    headers = headers + stringFrom("X-Plex-Token: ") + own(this.plexToken)
+    [mut] headers{this.plexTvHeaders()}
+    headers = headers + stringFrom("\nX-Plex-Token: ") + own(this.plexToken)
     return(headers)
   }
 
@@ -3372,6 +3467,10 @@ Lur() {
       }
       return()
     }
+    if(kind >= 15 && kind <= 18) {
+      this.plexSignAnswer(kind, key, ok, status, body)
+      return()
+    }
     if(kind >= 10 && kind < 20) {
       this.plexAnswer(kind, key, ok, status, body)
     }
@@ -3380,14 +3479,35 @@ Lur() {
     }
   }
 
+  // A server source could not be read. `status` is the HTTP status: 0 when nothing answered, below 0 when the answer
+  // was not the service's. The problem names what happened and the hint what to try.
   [mut effects(heap_alloc)]
   sourceFailed([i32] s, [i32] status) {
     this.sources[s].status = SourceStatus.offline
+    [mut] service{stringFrom("Plex")}
+    [mut] secret{stringFrom("token")}
+    [mut] place{host_port_of(this.plexUrl.view())}
+    if(s == 2) {
+      service = stringFrom("Jellyfin")
+      secret = stringFrom("API key")
+      place = host_port_of(this.jellyfinUrl.view())
+    }
     if(status == 401 || status == 403) {
-      this.sources[s].problem = stringFrom("The server refused the token. Check it in Settings.")
+      this.sources[s].problem = service + stringFrom(" refused that ") + secret + stringFrom(".")
+      this.sources[s].hint = String{}
+      return()
+    }
+    if(status == 0) {
+      this.sources[s].problem = stringFrom("No answer from ") + place + stringFrom(".")
+      this.sources[s].hint = stringFrom("Check the address, and that the server is on.")
+      return()
+    }
+    this.sources[s].problem = place + stringFrom(" isn’t answering as ") + service + stringFrom(".")
+    if(status > 0) {
+      this.sources[s].hint = stringFrom("It replied with HTTP ") + stringFromI32(status) +
+                             stringFrom(". Check the port.")
     } else {
-      this.sources[s].problem = stringFrom("Can’t reach ") + own(this.sources[s].server) +
-                                stringFrom(". Showing what’s cached.")
+      this.sources[s].hint = stringFrom("Something else replied there. Check the port.")
     }
   }
 
@@ -3401,10 +3521,14 @@ Lur() {
     }
     [Document] doc{parse(body.view())}
     if(!doc.parsed()) {
-      this.sourceFailed(1, 0)
+      this.sourceFailed(1, -1)
       return()
     }
     [i32] container{doc.get(doc.root(), stringFrom("MediaContainer").view())}
+    if(kind == 14 && container < 0) {
+      this.sourceFailed(1, -1)
+      return()
+    }
     if(kind == 14) {
       [i32] name{doc.get(container, stringFrom("friendlyName").view())}
       if(name >= 0) {
@@ -3541,9 +3665,28 @@ Lur() {
     }
   }
 
+  // Asks for the music and the playlists of `jellyfinUser`.
+  [mut effects(heap_alloc)]
+  readJellyfinLibrary() {
+    if(this.jellyfinUser.count() == 0) {
+      this.sourceFailed(2, -1)
+      return()
+    }
+    [String] base{own(this.jellyfinUrl) + stringFrom("/Users/") + own(this.jellyfinUser)}
+    [String] music{own(base) + stringFrom("/Items?IncludeItemTypes=Audio&Recursive=true&Fields=MediaSources,Genres")}
+    [String] lists{own(base) + stringFrom("/Items?IncludeItemTypes=Playlist&Recursive=true")}
+    this.trackRequest(http_get(music, this.jellyfinHeaders()), 21, String{})
+    this.trackRequest(http_get(lists, this.jellyfinHeaders()), 22, String{})
+  }
+
   [mut effects(heap_alloc)]
   jellyfinAnswer([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     if(!ok) {
+      // An API key belongs to no user, so the server cannot say who "me" is: ask who there is instead.
+      if(kind == 20 && status != 0 && status != 401 && status != 403) {
+        this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users"), this.jellyfinHeaders()), 25, String{})
+        return()
+      }
       if(kind != 23 && kind != 24) {
         this.sourceFailed(2, status)
       }
@@ -3551,10 +3694,22 @@ Lur() {
     }
     [Document] doc{parse(body.view())}
     if(!doc.parsed()) {
-      this.sourceFailed(2, 0)
+      if(kind != 23 && kind != 24) {
+        this.sourceFailed(2, -1)
+      }
       return()
     }
     [i32] root{doc.root()}
+    if(kind == 25) {
+      // The first user's library (a server lists its administrator first).
+      [i32] user{doc.firstChild(root)}
+      if(user >= 0) {
+        this.jellyfinUser = doc.text(doc.get(user, stringFrom("Id").view())).toOwned()
+      } else {
+        this.jellyfinUser = String{}
+      }
+      this.readJellyfinLibrary()
+    }
     if(kind == 24) {
       [i32] name{doc.get(root, stringFrom("ServerName").view())}
       if(name >= 0) {
@@ -3563,11 +3718,7 @@ Lur() {
     }
     if(kind == 20) {
       this.jellyfinUser = doc.text(doc.get(root, stringFrom("Id").view())).toOwned()
-      [String] base{own(this.jellyfinUrl) + stringFrom("/Users/") + own(this.jellyfinUser)}
-      this.trackRequest(http_get(base + stringFrom("/Items?IncludeItemTypes=Audio&Recursive=true&Fields=MediaSources,Genres"),
-                                 this.jellyfinHeaders()), 21, String{})
-      this.trackRequest(http_get(base + stringFrom("/Items?IncludeItemTypes=Playlist&Recursive=true"),
-                                 this.jellyfinHeaders()), 22, String{})
+      this.readJellyfinLibrary()
     }
     if(kind == 21) {
       this.library.dropSource(SourceKind.jellyfin)
@@ -3778,6 +3929,12 @@ Lur() {
     this.plexToken = text_pref_plexToken()
     this.jellyfinUrl = text_pref_jellyfinUrl()
     this.jellyfinKey = text_pref_jellyfinKey()
+    this.plexClient = text_pref_plexClient()
+    if(this.plexClient.count() == 0) {
+      this.plexClient = new_uuid()
+      ps_ui_pref_list_clear("plexClient")
+      ps_ui_pref_list_add("plexClient", this.plexClient)
+    }
   }
 
   // --- The loop -----------------------------------------------------------------------------------------------
@@ -3793,6 +3950,13 @@ Lur() {
       this.sources.push(SourceState{})
     }
     this.loadPreferences()
+    for([i32 mut] s{0}; s < source_count(); ++s) {
+      if(this.sources[s].on) {
+        this.switchGlide.push(1.0f64)
+      } else {
+        this.switchGlide.push(0.0f64)
+      }
+    }
     this.loadPlaylists()
     this.audio.setVolume(this.volume)
     if(this.playlists.count() == 0) {
@@ -3825,6 +3989,8 @@ Lur() {
   [bool mut effects(heap_alloc)]
   handle([UiEvent] event) {
     [UiEventKind] kind{event.kind}
+    // The pointer and the keys go to the window they happened in.
+    [bool] inSettings{this.settingsWindow != 0u64 && event.window == this.settingsWindow}
     if(kind == UiEventKind.quitRequested) {
       return(false)
     }
@@ -3840,7 +4006,7 @@ Lur() {
     if(kind == UiEventKind.timer) {
       this.tick()
     }
-    if(kind == UiEventKind.resize) {
+    if(kind == UiEventKind.resize && !inSettings) {
       this.width = this.paint.canvas.width()
       this.height = this.paint.canvas.height()
       if(this.libOpen) {
@@ -3849,24 +4015,60 @@ Lur() {
       }
     }
     if(kind == UiEventKind.mouseDown) {
-      this.mouseDown(event.x, event.y, event.clicks, event.modifiers)
+      if(inSettings) {
+        this.settingsDown(event.x, event.y)
+      } else {
+        this.mouseDown(event.x, event.y, event.clicks, event.modifiers)
+      }
     }
     if(kind == UiEventKind.pointerMove) {
-      this.pointerMoved(event.x, event.y, event.button >= 0)
+      if(inSettings) {
+        this.settingsX = event.x
+        this.settingsY = event.y
+        if(event.button < 0) {
+          this.settingsPressed = HitKind.none
+        }
+      } else {
+        this.pointerMoved(event.x, event.y, event.button >= 0)
+      }
     }
     if(kind == UiEventKind.pointerLeave) {
-      this.pointerX = -1.0f64
-      this.pointerY = -1.0f64
-      this.ensureTimer()
+      if(inSettings) {
+        this.settingsX = -1.0f64
+        this.settingsY = -1.0f64
+      } else {
+        this.pointerX = -1.0f64
+        this.pointerY = -1.0f64
+        this.ensureTimer()
+      }
     }
     if(kind == UiEventKind.mouseUp) {
-      this.mouseUp(event.x, event.y)
+      if(inSettings) {
+        this.settingsUp(event.x, event.y)
+      } else {
+        this.mouseUp(event.x, event.y)
+      }
     }
     if(kind == UiEventKind.scroll) {
-      this.scrolled(event.x, event.y, event.scrollY)
+      if(inSettings) {
+        this.settingsScrolled(event.x, event.y, event.scrollY)
+      } else {
+        this.scrolled(event.x, event.y, event.scrollY)
+      }
     }
     if(kind == UiEventKind.keyDown) {
-      this.keyDown(event.key, event.modifiers)
+      if(inSettings) {
+        // Escape gives up a sign-in that is going on before it closes the window.
+        if(event.key == key_escape() && this.plexSign != 0) {
+          this.plexSignCancel()
+        } else {
+          if(event.key == key_escape() || event.key == key_enter()) {
+            this.closeSettings()
+          }
+        }
+      } else {
+        this.keyDown(event.key, event.modifiers)
+      }
     }
     if(kind == UiEventKind.audio && event.widget == this.audio.handle) {
       [PlaybackState] state{playback_state(event.command)}
@@ -3964,87 +4166,1379 @@ Lur() {
         }
       }
     }
+    if(command == 15) {
+      this.closeSettings()
+    }
   }
 
   // --- The settings window ------------------------------------------------------------------------------------
+  //
+  // A second window Lur draws itself, in the player's skin: a card for each source with how it is doing, its switch
+  // and the details it needs. The text is typed into real text fields that sit on the canvas, so paste, selection
+  // and undo work as they do everywhere; Lur draws the wells around them. Nothing waits for a Save: a folder is used
+  // when it is chosen, a server when Connect (or Return) is pressed, and the card says what happened.
+
+  // The field shown in slot `f`: 0 the music folder, 1 and 2 the Plex address and token, 3 and 4 Jellyfin's address
+  // and API key.
+  [u64 effects(none)]
+  settingsField([i32] f) {
+    [u64 mut] field{this.musicField}
+    if(f == 1) {
+      field = this.plexUrlField
+    }
+    if(f == 2) {
+      field = this.plexTokenField
+      if(this.plexReveal) {
+        field = this.plexTokenShown
+      }
+    }
+    if(f == 3) {
+      field = this.jellyfinUrlField
+    }
+    if(f == 4) {
+      field = this.jellyfinKeyField
+      if(this.jellyfinReveal) {
+        field = this.jellyfinKeyShown
+      }
+    }
+    return(field)
+  }
+
+  // The slot of a field, -1 for another control.
+  [i32 effects(none)]
+  settingsSlotOf([u64] widget) {
+    [mut] slot{-1}
+    if(widget == 0u64) {
+      return(slot)
+    }
+    if(widget == this.musicField) {
+      slot = 0
+    }
+    if(widget == this.plexUrlField) {
+      slot = 1
+    }
+    if(widget == this.plexTokenField || widget == this.plexTokenShown) {
+      slot = 2
+    }
+    if(widget == this.jellyfinUrlField) {
+      slot = 3
+    }
+    if(widget == this.jellyfinKeyField || widget == this.jellyfinKeyShown) {
+      slot = 4
+    }
+    return(slot)
+  }
+
+  [mut effects(heap_alloc)]
+  setDraft([i32] slot, [String copy] text) {
+    if(slot == 0) {
+      this.draftFolder = text
+    }
+    if(slot == 1) {
+      this.draftPlexUrl = text
+    }
+    if(slot == 2) {
+      this.draftPlexToken = text
+    }
+    if(slot == 3) {
+      this.draftJellyfinUrl = text
+    }
+    if(slot == 4) {
+      this.draftJellyfinKey = text
+    }
+  }
+
+  // Puts the field of slot `f` on its well; a token's field leaves room for SHOW.
+  [mut effects(none)]
+  placeField([i32] f) {
+    [f64 mut] width{settings_well_width(f) - 18.0f64}
+    if(f == 2 || f == 4) {
+      width = width - 44.0f64
+    }
+    this.settingsPaint.canvas.place(this.settingsField(f), settings_well_x() + 9.0f64, settings_well_y(f) + 2.0f64, width,
+                                    22.0f64)
+  }
+
+  // The address of server source `s` as Lur would ask it, from what is typed: "" while nothing names a host.
+  [String effects(heap_alloc)]
+  typedAddress([i32] s) {
+    if(s == 1) {
+      return(server_address(this.draftPlexUrl.view(), 32400))
+    }
+    return(server_address(this.draftJellyfinUrl.view(), 8096))
+  }
+
+  // Its token or API key from what is typed. A Plex address pasted whole carries its token with it.
+  [String effects(heap_alloc)]
+  typedSecret([i32] s) {
+    if(s == 1) {
+      [String] token{token_in(this.draftPlexToken.view())}
+      if(token.count() == 0 && this.draftPlexUrl.view().contains(stringFrom("X-Plex-Token=").view())) {
+        return(token_in(this.draftPlexUrl.view()))
+      }
+      return(token)
+    }
+    return(this.draftJellyfinKey.view().trim().toOwned())
+  }
 
   [mut effects(heap_alloc)]
   openSettings() {
-    if(this.settingsWindow != 0) {
+    if(this.settingsWindow != 0u64) {
       ps_ui_window_show(this.settingsWindow)
       return()
     }
-    this.settingsWindow = ps_ui_window_create("Lur Settings", 480, 330)
+    // It opens at the player's scale.
+    [f64] scale{most(0.75f64, this.paint.canvas.scale())}
+    this.settingsWindow = ps_ui_window_create("Lur Sources", convert<i32>(settings_width() * scale + 0.5f64),
+                                              convert<i32>(settings_height() * scale + 0.5f64))
     ps_ui_window_set_style(this.settingsWindow, 1)
-    [u64] form{ps_ui_form_create()}
-    ps_ui_form_add_heading(form, "Local files")
-    this.musicField = ps_ui_text_field_create(0, stringFrom("~/Music"), this.musicFolder)
-    ps_ui_form_add_row(form, "Music folder", this.musicField)
-    this.chooseButton = ps_ui_button_create("Choose…")
-    ps_ui_form_add_row(form, "", this.chooseButton)
-    ps_ui_form_add_heading(form, "Plex")
-    this.plexUrlField = ps_ui_text_field_create(0, stringFrom("http://192.168.1.10:32400"), this.plexUrl)
-    ps_ui_form_add_row(form, "Server", this.plexUrlField)
-    this.plexTokenField = ps_ui_text_field_create(0, stringFrom("X-Plex-Token"), this.plexToken)
-    ps_ui_form_add_row(form, "Token", this.plexTokenField)
-    ps_ui_form_add_heading(form, "Jellyfin")
-    this.jellyfinUrlField = ps_ui_text_field_create(0, stringFrom("http://192.168.1.10:8096"), this.jellyfinUrl)
-    ps_ui_form_add_row(form, "Server", this.jellyfinUrlField)
-    this.jellyfinKeyField = ps_ui_text_field_create(0, stringFrom("API key"), this.jellyfinKey)
-    ps_ui_form_add_row(form, "API key", this.jellyfinKeyField)
-    this.saveButton = ps_ui_button_create("Save and Connect")
-    ps_ui_form_add_control(form, this.saveButton)
-    ps_ui_window_set_content(this.settingsWindow, form)
+    this.settingsPaint = Painter{[canvas] canvas_in(this.settingsWindow, true)}
+    this.settingsPaint.canvas.setDesign(settings_width(), settings_height(), settings_height(), settings_height(), scale,
+                                        scale)
+    if(this.musicField == 0u64) {
+      [u64] ink{text_bright()}
+      this.musicField = plain_text_field(music_folder(), String{}, false, 12.5f64, ink)
+      this.plexUrlField = plain_text_field(stringFrom("192.168.1.20 or plex.example.com"), String{}, false, 12.5f64, ink)
+      this.plexTokenField = plain_text_field(stringFrom("Paste your X-Plex-Token"), String{}, true, 12.5f64, ink)
+      this.plexTokenShown = plain_text_field(stringFrom("Paste your X-Plex-Token"), String{}, false, 12.5f64, ink)
+      this.jellyfinUrlField = plain_text_field(stringFrom("192.168.1.20 or jellyfin.example.com"), String{}, false,
+                                               12.5f64, ink)
+      this.jellyfinKeyField = plain_text_field(stringFrom("Paste an API key"), String{}, true, 12.5f64, ink)
+      this.jellyfinKeyShown = plain_text_field(stringFrom("Paste an API key"), String{}, false, 12.5f64, ink)
+    }
+    this.draftFolder = this.musicFolder
+    this.draftPlexUrl = this.plexUrl
+    this.draftPlexToken = this.plexToken
+    this.draftJellyfinUrl = this.jellyfinUrl
+    this.draftJellyfinKey = this.jellyfinKey
+    ps_ui_text_field_set_text(this.musicField, this.musicFolder)
+    ps_ui_text_field_set_text(this.plexUrlField, this.plexUrl)
+    ps_ui_text_field_set_text(this.plexTokenField, this.plexToken)
+    ps_ui_text_field_set_text(this.jellyfinUrlField, this.jellyfinUrl)
+    ps_ui_text_field_set_text(this.jellyfinKeyField, this.jellyfinKey)
+    this.plexReveal = false
+    this.jellyfinReveal = false
+    for([i32 mut] f{0}; f < 5; ++f) {
+      this.placeField(f)
+    }
+    this.settingsFocus = 0u64
+    this.settingsX = -1.0f64
+    this.settingsY = -1.0f64
+    this.settingsPressed = HitKind.none
+    this.settingsPaint.canvas.focus()
+    this.drawSettings()
     ps_ui_window_show(this.settingsWindow)
   }
 
   [mut effects(heap_alloc)]
   closeSettings() {
-    if(this.settingsWindow != 0) {
+    if(this.settingsWindow != 0u64) {
+      if(this.plexSign != 0) {
+        this.plexSignCancel()
+      }
+      // The fields leave the canvas with the window and wait for the next time.
       ps_ui_window_close(this.settingsWindow)
-      this.settingsWindow = 0
+      this.settingsWindow = 0u64
+      this.settingsFocus = 0u64
     }
   }
 
+  // Uses the folder that is typed: remembers it and reads it.
   [mut effects(heap_alloc)]
-  settingsEvent([UiEvent] event) {
-    if(this.settingsWindow == 0 || event.code != 5) {
+  applyFolder() {
+    [String] typed{this.draftFolder.view().trim().toOwned()}
+    this.musicFolder = typed
+    this.draftFolder = typed
+    ps_ui_text_field_set_text(this.musicField, typed)
+    save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
+    this.setSourceOn(0, true)
+  }
+
+  // Connects server source `s` with what is typed: the address in full and the secret alone become its settings
+  // (the fields show them so), the source goes on, and its card follows the answer.
+  [mut effects(heap_alloc)]
+  settingsConnect([i32] s) {
+    [String] address{this.typedAddress(s)}
+    [String] secret{this.typedSecret(s)}
+    if(address.count() == 0 || secret.count() == 0) {
       return()
     }
-    if(event.widget == this.chooseButton) {
-      [String] folder{ps_ui_open_folder_panel("Choose your music folder")}
-      if(folder.count() > 0) {
-        ps_ui_text_field_set_text(this.musicField, folder)
+    if(s == 1) {
+      // Details given by hand end a sign-in that is going on.
+      if(this.plexSign != 0) {
+        this.plexSignCancel()
+      }
+      this.plexSignProblem = String{}
+      this.plexSignHint = String{}
+      if(!address.view().equals(this.plexUrl.view())) {
+        this.sources[1].server = String{}
+      }
+      this.plexUrl = address
+      this.plexToken = secret
+      this.draftPlexUrl = address
+      this.draftPlexToken = secret
+      ps_ui_text_field_set_text(this.plexUrlField, address)
+      ps_ui_text_field_set_text(this.plexTokenField, secret)
+      ps_ui_text_field_set_text(this.plexTokenShown, secret)
+    }
+    if(s == 2) {
+      if(!address.view().equals(this.jellyfinUrl.view())) {
+        this.sources[2].server = String{}
+      }
+      this.jellyfinUrl = address
+      this.jellyfinKey = secret
+      this.draftJellyfinUrl = address
+      this.draftJellyfinKey = secret
+      ps_ui_text_field_set_text(this.jellyfinUrlField, address)
+      ps_ui_text_field_set_text(this.jellyfinKeyField, secret)
+      ps_ui_text_field_set_text(this.jellyfinKeyShown, secret)
+    }
+    save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
+    this.setSourceOn(s, true)
+  }
+
+  // Forgets the address and the secret of server source `s` and turns it off.
+  [mut effects(heap_alloc)]
+  forgetSource([i32] s) {
+    if(s == 1) {
+      if(this.plexSign != 0) {
+        this.plexSignCancel()
+      }
+      this.plexSignProblem = String{}
+      this.plexSignHint = String{}
+      this.plexUrl = String{}
+      this.plexToken = String{}
+      this.draftPlexUrl = String{}
+      this.draftPlexToken = String{}
+      ps_ui_text_field_set_text(this.plexUrlField, String{})
+      ps_ui_text_field_set_text(this.plexTokenField, String{})
+      ps_ui_text_field_set_text(this.plexTokenShown, String{})
+    }
+    if(s == 2) {
+      this.jellyfinUrl = String{}
+      this.jellyfinKey = String{}
+      this.jellyfinUser = String{}
+      this.draftJellyfinUrl = String{}
+      this.draftJellyfinKey = String{}
+      ps_ui_text_field_set_text(this.jellyfinUrlField, String{})
+      ps_ui_text_field_set_text(this.jellyfinKeyField, String{})
+      ps_ui_text_field_set_text(this.jellyfinKeyShown, String{})
+    }
+    save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
+    this.setSourceOn(s, false)
+    this.sources[s].server = stringFrom("No server")
+    this.sources[s].problem = String{}
+    this.sources[s].hint = String{}
+    this.ensureTimer()
+  }
+
+  // Shows or hides the secret of server source `s`: the other of its two fields takes the place, with the keyboard.
+  [mut effects(heap_alloc)]
+  toggleReveal([i32] s) {
+    [i32 mut] f{2}
+    if(s == 2) {
+      f = 4
+    }
+    this.settingsPaint.canvas.place(this.settingsField(f), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    if(s == 1) {
+      this.plexReveal = !this.plexReveal
+      ps_ui_text_field_set_text(this.settingsField(f), this.draftPlexToken)
+    } else {
+      this.jellyfinReveal = !this.jellyfinReveal
+      ps_ui_text_field_set_text(this.settingsField(f), this.draftJellyfinKey)
+    }
+    this.placeField(f)
+    ps_ui_widget_focus(this.settingsField(f))
+  }
+
+  [mut effects(heap_alloc)]
+  setHit([f64] x, [f64] y, [f64] width, [f64] height, [HitKind] kind, [i32] index) {
+    this.settingsHits.push(Hit{[x] x, [y] y, [width] width, [height] height, [kind] kind, [index] index, [extra] 0})
+  }
+
+  [i32 effects(none)]
+  settingsHitAt([f64] x, [f64] y) {
+    [mut] found{-1}
+    for([i32 mut] i{0}; i < this.settingsHits.count(); ++i) {
+      if(inside(x, y, this.settingsHits[i].x, this.settingsHits[i].y, this.settingsHits[i].width,
+                this.settingsHits[i].height)) {
+        found = i
       }
     }
-    if(event.widget == this.saveButton) {
-      // Each field's text is held in a local first: a view of a temporary text does not outlive the first call made
-      // on it in a compiled build (PrimeStruct TODO-8005), and `trim` returns such a view.
-      [String] musicText{ps_ui_text_field_get_text(this.musicField)}
-      [String] plexUrlText{ps_ui_text_field_get_text(this.plexUrlField)}
-      [String] plexTokenText{ps_ui_text_field_get_text(this.plexTokenField)}
-      [String] jellyfinUrlText{ps_ui_text_field_get_text(this.jellyfinUrlField)}
-      [String] jellyfinKeyText{ps_ui_text_field_get_text(this.jellyfinKeyField)}
-      this.musicFolder = musicText.view().trim().toOwned()
-      this.plexUrl = trim_slash(plexUrlText.view().trim())
-      this.plexToken = plexTokenText.view().trim().toOwned()
-      this.jellyfinUrl = trim_slash(jellyfinUrlText.view().trim())
-      this.jellyfinKey = jellyfinKeyText.view().trim().toOwned()
-      save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
-      this.closeSettings()
-      if(this.plexUrl.count() > 0) {
-        this.sources[1].on = true
-      }
-      if(this.jellyfinUrl.count() > 0) {
-        this.sources[2].on = true
-      }
-      for([i32 mut] s{0}; s < 3; ++s) {
-        if(this.sources[s].on) {
-          this.connectSource(s)
+    return(found)
+  }
+
+  [bool effects(none)]
+  setOver([f64] x, [f64] y, [f64] width, [f64] height) {
+    return(inside(this.settingsX, this.settingsY, x, y, width, height))
+  }
+
+  [mut effects(heap_alloc)]
+  settingsDown([f64] x, [f64] y) {
+    this.settingsX = x
+    this.settingsY = y
+    this.settingsPressed = HitKind.none
+    [i32] at{this.settingsHitAt(x, y)}
+    if(at < 0) {
+      return()
+    }
+    [Hit] hit{this.settingsHits[at]}
+    if(hit.kind == HitKind.setField) {
+      // A press on the well around a field is a press on the field.
+      ps_ui_widget_focus(this.settingsField(hit.index))
+      return()
+    }
+    this.settingsPressed = hit.kind
+    this.settingsPressedIndex = hit.index
+  }
+
+  // A press that is let go on the spot it began on does what the spot is for.
+  [mut effects(heap_alloc)]
+  settingsUp([f64] x, [f64] y) {
+    this.settingsX = x
+    this.settingsY = y
+    [HitKind] pressed{this.settingsPressed}
+    [i32] index{this.settingsPressedIndex}
+    this.settingsPressed = HitKind.none
+    [i32] at{this.settingsHitAt(x, y)}
+    if(at < 0 || pressed == HitKind.none) {
+      return()
+    }
+    [Hit] hit{this.settingsHits[at]}
+    if(hit.kind != pressed || hit.index != index) {
+      return()
+    }
+    if(pressed == HitKind.setSwitch) {
+      if(this.sources[index].on) {
+        this.setSourceOn(index, false)
+      } else {
+        // Switching a server on with details typed but not yet used connects with them.
+        [String] address{this.typedAddress(index)}
+        [String] secret{this.typedSecret(index)}
+        if(index > 0 && address.count() > 0 && secret.count() > 0) {
+          this.settingsConnect(index)
+        } else {
+          this.setSourceOn(index, true)
         }
       }
-      this.dirty = true
+      this.ensureTimer()
     }
+    if(pressed == HitKind.setChoose) {
+      [String] folder{ps_ui_open_folder_panel("Choose your music folder")}
+      if(folder.count() > 0) {
+        this.draftFolder = folder
+        this.applyFolder()
+      }
+    }
+    if(pressed == HitKind.setConnect) {
+      this.settingsConnect(index)
+    }
+    if(pressed == HitKind.setForget) {
+      this.forgetSource(index)
+    }
+    if(pressed == HitKind.setReveal) {
+      this.toggleReveal(index)
+    }
+    if(pressed == HitKind.setHelp) {
+      if(index == 1) {
+        open_url(stringFrom("https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/"))
+      } else {
+        // The key is made in the server's own pages.
+        [String] address{this.typedAddress(2)}
+        if(address.count() > 0) {
+          open_url(address + stringFrom("/web/"))
+        }
+      }
+    }
+    if(pressed == HitKind.setSignIn) {
+      this.plexSignIn()
+    }
+    if(pressed == HitKind.setSignCancel) {
+      this.plexSignCancel()
+    }
+    if(pressed == HitKind.setSignPage) {
+      this.plexOpenSignPage()
+    }
+    if(pressed == HitKind.setServer) {
+      this.plexChoose(index)
+    }
+    if(pressed == HitKind.setDone) {
+      this.closeSettings()
+    }
+  }
+
+  // The wheel moves the list of servers to choose from.
+  [mut effects(none)]
+  settingsScrolled([f64] x, [f64] y, [f64] distance) {
+    if(this.plexSign == 4 && inside(x, y, 26.0f64, settings_card_top(1) + 40.0f64, settings_width() - 52.0f64, 66.0f64)) {
+      this.plexListScroll = most(0.0f64, this.plexListScroll + distance)
+    }
+  }
+
+  // What a text field reports: its text as it is typed (20), Return (21), and the keyboard coming and going (41).
+  [mut effects(heap_alloc)]
+  settingsEvent([UiEvent] event) {
+    [i32] slot{this.settingsSlotOf(event.widget)}
+    if(this.settingsWindow == 0u64 || slot < 0) {
+      return()
+    }
+    if(event.code == 41) {
+      if(event.command == 1) {
+        this.settingsFocus = event.widget
+      } else {
+        if(this.settingsFocus == event.widget) {
+          this.settingsFocus = 0u64
+        }
+      }
+    }
+    if(event.code == 20 || event.code == 21) {
+      [String] text{ui_event_text()}
+      this.setDraft(slot, text)
+      if(slot == 1 || slot == 2) {
+        this.plexSignProblem = String{}
+        this.plexSignHint = String{}
+      }
+      // A whole Plex address pasted where the token goes: the token is what stays.
+      if(slot == 2 && text.view().contains(stringFrom("X-Plex-Token=").view())) {
+        [String] token{token_in(text.view())}
+        this.draftPlexToken = token
+        ps_ui_text_field_set_text(event.widget, token)
+      }
+    }
+    if(event.code == 21) {
+      if(slot == 0) {
+        this.applyFolder()
+      }
+      if(slot == 1 || slot == 2) {
+        this.settingsConnect(1)
+      }
+      if(slot == 3 || slot == 4) {
+        this.settingsConnect(2)
+      }
+    }
+  }
+
+  // --- Signing in to Plex -------------------------------------------------------------------------------------
+  //
+  // Lur asks plex.tv for a sign-in code and opens Plex's own sign-in page with it in the browser; the password is
+  // typed there and never comes near Lur. plex.tv then answers the code with the account's token, lists the
+  // account's servers, and each server names the addresses it may be reached at. Lur keeps the server's address and
+  // its token, as if they had been typed.
+
+  // plex.tv. A test names a stand-in on this machine by its port (the preference plexTvLocalPort).
+  [String effects(heap_alloc)]
+  plexTv() {
+    [i32] port{ps_ui_pref_get_int("plexTvLocalPort", 0)}
+    if(port > 0) {
+      return(stringFrom("http://127.0.0.1:") + stringFromI32(port))
+    }
+    return(stringFrom("https://plex.tv"))
+  }
+
+  [String effects(heap_alloc)]
+  plexAuthPage() {
+    [i32] port{ps_ui_pref_get_int("plexTvLocalPort", 0)}
+    if(port > 0) {
+      return(stringFrom("http://127.0.0.1:") + stringFromI32(port) + stringFrom("/auth"))
+    }
+    return(stringFrom("https://app.plex.tv/auth"))
+  }
+
+  // What Lur says of itself to plex.tv and to a server.
+  [String effects(heap_alloc)]
+  plexTvHeaders() {
+    [mut] headers{stringFrom("Accept: application/json\nX-Plex-Product: Lur\nX-Plex-Client-Identifier: ")}
+    headers = headers + own(this.plexClient)
+    return(headers)
+  }
+
+  // Moves the sign-in to `step`. While the user chooses a server the list lies where the card has its fields, so
+  // the fields are off the window for that long.
+  [mut effects(heap_alloc)]
+  setPlexSign([i32] step) {
+    [bool] listed{this.plexSign == 4}
+    this.plexSign = step
+    if(this.settingsWindow == 0u64 || listed == (step == 4)) {
+      return()
+    }
+    if(step == 4) {
+      this.settingsPaint.canvas.place(this.settingsField(1), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+      this.settingsPaint.canvas.place(this.settingsField(2), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+      this.settingsPaint.canvas.focus()
+    } else {
+      this.placeField(1)
+      this.placeField(2)
+    }
+  }
+
+  // Starts a sign-in: asks plex.tv for a code.
+  [mut effects(heap_alloc)]
+  plexSignIn() {
+    this.plexSignRun = this.plexSignRun + 1
+    this.plexSignProblem = String{}
+    this.plexSignHint = String{}
+    this.plexAccountToken = String{}
+    this.plexPolling = false
+    this.setPlexSign(1)
+    http_set_timeout(10.0f64)
+    this.trackRequest(http_post(this.plexTv() + stringFrom("/api/v2/pins?strong=true"), this.plexTvHeaders(), String{}),
+                      15, stringFromI32(this.plexSignRun))
+    http_set_timeout(30.0f64)
+    this.ensureTimer()
+  }
+
+  // Gives the sign-in up; what is still on its way is ignored when it arrives.
+  [mut effects(heap_alloc)]
+  plexSignCancel() {
+    this.plexSignRun = this.plexSignRun + 1
+    this.plexPolling = false
+    this.plexAccountToken = String{}
+    this.setPlexSign(0)
+  }
+
+  [mut effects(heap_alloc)]
+  plexSignFailed([String copy] problem, [String copy] hint) {
+    this.plexSignCancel()
+    this.plexSignProblem = problem
+    this.plexSignHint = hint
+  }
+
+  // Opens Plex's sign-in page for the code in the browser.
+  [effects(heap_alloc)]
+  plexOpenSignPage() {
+    [String] client{url_encode(this.plexClient.view())}
+    [String] code{url_encode(this.plexPinCode.view())}
+    [mut] page{this.plexAuthPage()}
+    page.append("#?clientID=")
+    page = page + client
+    page.append("&code=")
+    page = page + code
+    page.append("&context%5Bdevice%5D%5Bproduct%5D=Lur")
+    open_url(page)
+  }
+
+  // The addresses a server of the account may be reached at, best first, a space after each: on this network, then
+  // from outside, then through Plex's relay.
+  [String effects(heap_alloc)]
+  plexLinksOf([Document] doc, [i32] server) {
+    [mut] links{String{}}
+    [i32] connections{doc.get(server, stringFrom("connections").view())}
+    for([i32 mut] pass{0}; pass < 3; ++pass) {
+      [mut] node{doc.firstChild(connections)}
+      while(node >= 0) {
+        [bool] local{doc.boolValue(doc.get(node, stringFrom("local").view()))}
+        [bool] relay{doc.boolValue(doc.get(node, stringFrom("relay").view()))}
+        [i32 mut] rank{1}
+        if(relay) {
+          rank = 2
+        } else {
+          if(local) {
+            rank = 0
+          }
+        }
+        if(rank == pass) {
+          [String] uri{trim_slash(doc.text(doc.get(node, stringFrom("uri").view())))}
+          if(uri.count() > 0) {
+            links = links + uri
+            links.append(" ")
+          }
+          // A server on this network also answers plainly, for where its secure name cannot be looked up.
+          [String] address{doc.text(doc.get(node, stringFrom("address").view())).toOwned()}
+          [String] port{doc.text(doc.get(node, stringFrom("port").view())).toOwned()}
+          [bool] secure{uri.view().startsWith(stringFrom("https://").view())}
+          [bool] plain{address.count() > 0 && port.count() > 0 && !address.view().contains(stringFrom(":").view())}
+          if(rank == 0 && secure && plain) {
+            links.append("http://")
+            links = links + address
+            links.append(":")
+            links = links + port
+            links.append(" ")
+          }
+        }
+        node = doc.nextSibling(node)
+      }
+    }
+    return(links)
+  }
+
+  // The user's choice among the account's servers (or the only one): finds an address of it that answers.
+  [mut effects(heap_alloc)]
+  plexChoose([i32] index) {
+    if(index < 0 || index >= this.plexServerLinks.count()) {
+      return()
+    }
+    this.plexPick = index
+    this.plexProbeLinks = vector<String>()
+    [String] links{this.plexServerLinks[index]}
+    [StringView] all{links.view()}
+    [mut] start{0}
+    for([i32 mut] i{0}; i < all.count(); ++i) {
+      if(convert<i32>(all.byteAt(i)) == 32) {
+        if(i > start) {
+          this.plexProbeLinks.push(all.slice(start, i).toOwned())
+        }
+        start = i + 1
+      }
+    }
+    this.plexProbe = 0
+    this.plexSignProblem = String{}
+    this.plexSignHint = String{}
+    this.setPlexSign(5)
+    this.plexProbeNext()
+    this.ensureTimer()
+  }
+
+  // Asks the next address of the chosen server whether a server is there; with none left, says so.
+  [mut effects(heap_alloc)]
+  plexProbeNext() {
+    if(this.plexProbe >= this.plexProbeLinks.count()) {
+      [String] name{this.plexServerNames[this.plexPick]}
+      [String] problem{stringFrom("Can’t reach ") + name + stringFrom(" from here.")}
+      if(this.plexServerNames.count() > 1) {
+        // There are others to try.
+        this.plexSignProblem = problem
+        this.plexSignHint = String{}
+        this.setPlexSign(4)
+      } else {
+        this.plexSignFailed(problem, stringFrom("It may be off, or its remote access may be."))
+      }
+      return()
+    }
+    [String] link{this.plexProbeLinks[this.plexProbe]}
+    http_set_timeout(5.0f64)
+    this.trackRequest(http_get(link + stringFrom("/identity"), stringFrom("Accept: application/json")), 18,
+                      stringFromI32(this.plexSignRun))
+    http_set_timeout(30.0f64)
+  }
+
+  // An answer on the way through a sign-in: the code (15), whether the user is through (16), the account's servers
+  // (17), and an address of a server (18).
+  [mut effects(heap_alloc)]
+  plexSignAnswer([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+    [String] run{stringFromI32(this.plexSignRun)}
+    if(!key.view().equals(run.view())) {
+      return()
+    }
+    if(kind == 15) {
+      [Document] doc{parse(body.view())}
+      if(!ok || !doc.parsed()) {
+        if(status == 0) {
+          this.plexSignFailed(stringFrom("Can’t reach plex.tv."), stringFrom("Check your internet connection."))
+        } else {
+          this.plexSignFailed(stringFrom("Plex didn’t start a sign-in."),
+                              stringFrom("It replied with HTTP ") + stringFromI32(status) + stringFrom(". Try again."))
+        }
+        return()
+      }
+      this.plexPinId = doc.text(doc.get(doc.root(), stringFrom("id").view())).toOwned()
+      this.plexPinCode = doc.text(doc.get(doc.root(), stringFrom("code").view())).toOwned()
+      if(this.plexPinId.count() == 0 || this.plexPinCode.count() == 0) {
+        this.plexSignFailed(stringFrom("Plex didn’t start a sign-in."), stringFrom("Its answer had no code. Try again."))
+        return()
+      }
+      [i32] life{doc.asI32Or(doc.get(doc.root(), stringFrom("expiresIn").view()), 900)}
+      this.plexPinUntil = clock_ms() + convert<f64>(life) * 1000.0f64
+      this.plexPollAt = clock_ms() + 1500.0f64
+      this.setPlexSign(2)
+      this.plexOpenSignPage()
+    }
+    if(kind == 16) {
+      this.plexPolling = false
+      if(this.plexSign != 2) {
+        return()
+      }
+      if(status == 404) {
+        this.plexSignFailed(stringFrom("That sign-in ran out of time."), stringFrom("Press Sign in to start again."))
+        return()
+      }
+      [Document] doc{parse(body.view())}
+      if(!ok || !doc.parsed()) {
+        // plex.tv was away this once.
+        this.plexPollAt = clock_ms() + 3000.0f64
+        return()
+      }
+      [String] token{doc.text(doc.get(doc.root(), stringFrom("authToken").view())).toOwned()}
+      if(token.count() == 0) {
+        this.plexPollAt = clock_ms() + 1200.0f64
+        return()
+      }
+      // Through: Lur comes forward again and asks for the account's servers.
+      this.plexAccountToken = token
+      this.setPlexSign(3)
+      if(this.settingsWindow != 0u64) {
+        ps_ui_window_show(this.settingsWindow)
+      }
+      [mut] headers{this.plexTvHeaders()}
+      headers = headers + stringFrom("\nX-Plex-Token: ") + token
+      http_set_timeout(15.0f64)
+      this.trackRequest(http_get(this.plexTv() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
+                        17, run)
+      http_set_timeout(30.0f64)
+    }
+    if(kind == 17) {
+      [Document] doc{parse(body.view())}
+      if(!ok || !doc.parsed()) {
+        if(status == 0) {
+          this.plexSignFailed(stringFrom("Can’t reach plex.tv."), stringFrom("Check your internet connection."))
+        } else {
+          this.plexSignFailed(stringFrom("Plex didn’t list your servers."),
+                              stringFrom("It replied with HTTP ") + stringFromI32(status) + stringFrom(". Try again."))
+        }
+        return()
+      }
+      this.plexServerNames = vector<String>()
+      this.plexServerNotes = vector<String>()
+      this.plexServerTokens = vector<String>()
+      this.plexServerLinks = vector<String>()
+      [mut] node{doc.firstChild(doc.root())}
+      while(node >= 0) {
+        [String] links{this.plexLinksOf(doc, node)}
+        if(doc.text(doc.get(node, stringFrom("provides").view())).contains(stringFrom("server").view()) &&
+           links.count() > 0) {
+          [mut] token{doc.text(doc.get(node, stringFrom("accessToken").view())).toOwned()}
+          if(token.count() == 0) {
+            token = this.plexAccountToken
+          }
+          [mut] note{stringFrom("Yours")}
+          [String] owner{doc.text(doc.get(node, stringFrom("sourceTitle").view())).toOwned()}
+          if(!doc.boolValue(doc.get(node, stringFrom("owned").view()))) {
+            note = stringFrom("Shared with you")
+            if(owner.count() > 0) {
+              note = stringFrom("Shared by ") + owner
+            }
+          }
+          [i32] presence{doc.get(node, stringFrom("presence").view())}
+          if(presence >= 0 && !doc.boolValue(presence)) {
+            note.append(" · offline")
+          }
+          this.plexServerNames.push(doc.text(doc.get(node, stringFrom("name").view())).toOwned())
+          this.plexServerNotes.push(note)
+          this.plexServerTokens.push(token)
+          this.plexServerLinks.push(links)
+        }
+        node = doc.nextSibling(node)
+      }
+      if(this.plexServerNames.count() == 0) {
+        this.plexSignFailed(stringFrom("No Plex Media Server on this account."),
+                            stringFrom("You’re signed in, but Plex lists no server."))
+        return()
+      }
+      if(this.plexServerNames.count() == 1) {
+        this.plexChoose(0)
+      } else {
+        this.plexListScroll = 0.0f64
+        this.setPlexSign(4)
+      }
+    }
+    if(kind == 18) {
+      if(this.plexSign != 5) {
+        return()
+      }
+      if(!ok) {
+        this.plexProbe = this.plexProbe + 1
+        this.plexProbeNext()
+        return()
+      }
+      // It answers: its address and its token become the source's, as if they had been typed.
+      [String] link{this.plexProbeLinks[this.plexProbe]}
+      [String] token{this.plexServerTokens[this.plexPick]}
+      [String] name{this.plexServerNames[this.plexPick]}
+      this.plexSignCancel()
+      this.draftPlexUrl = link
+      this.draftPlexToken = token
+      this.settingsConnect(1)
+      this.sources[1].server = name
+    }
+  }
+
+  // How much of the library source `s` gives: "143 tracks · 12 albums".
+  [String effects(heap_alloc)]
+  sourceSummary([i32] s) {
+    [SourceKind] source{source_of_code(s)}
+    [mut] tracks{0}
+    for([i32 mut] i{0}; i < this.library.tracks.count(); ++i) {
+      if(this.library.tracks[i].source == source) {
+        tracks = tracks + 1
+      }
+    }
+    [mut] albums{0}
+    for([i32 mut] i{0}; i < this.library.albums.count(); ++i) {
+      if(this.library.albums[i].source == source) {
+        albums = albums + 1
+      }
+    }
+    [mut] out{counted(tracks, stringFrom("track"), stringFrom("tracks"))}
+    out.append(" · ")
+    out = out + counted(albums, stringFrom("album"), stringFrom("albums"))
+    return(out)
+  }
+
+  [mut effects(heap_alloc)]
+  drawSettings() {
+    [Painter] p{this.settingsPaint}
+    [f64] width{settings_width()}
+    [f64] height{settings_height()}
+    this.settingsHits = vector<Hit>()
+    p.canvas.begin()
+    p.rect(0.0f64, 0.0f64, width, height, window_grey())
+    // The title bar, as the player's.
+    p.canvas.gradient(0.0f64, 0.0f64, width, 16.0f64, 0.0f64, 0x45484fffu64, 0x34363cffu64, true)
+    p.canvas.gradient(0.0f64, 15.0f64, width, 13.0f64, 0.0f64, 0x34363cffu64, 0x2e3036ffu64, true)
+    p.rect(0.0f64, 1.0f64, width, 1.0f64, 0xffffff24u64)
+    p.rect(0.0f64, 28.0f64, width, 1.0f64, 0x141518ffu64)
+    p.textCentered(width / 2.0f64, 18.0f64, 13.0f64, 600, 0x0000008cu64, stringFrom("Sources"))
+    p.textCentered(width / 2.0f64, 19.0f64, 13.0f64, 600, 0xd9dce1ffu64, stringFrom("Sources"))
+    if(this.drawTrafficLights) {
+      p.canvas.fillCircle(16.0f64, 14.0f64, 6.0f64, 0xff5f57ffu64)
+      p.canvas.fillCircle(36.0f64, 14.0f64, 6.0f64, 0x54575fffu64)
+      p.canvas.fillCircle(56.0f64, 14.0f64, 6.0f64, 0x54575fffu64)
+    }
+    this.drawLocalCard()
+    this.drawServerCard(1)
+    this.drawServerCard(2)
+    // The foot: where the details are kept, and the way out.
+    [f64] foot{height - 50.0f64}
+    p.rect(0.0f64, foot, width, 1.0f64, 0x17181cffu64)
+    p.rect(0.0f64, foot + 1.0f64, width, 1.0f64, 0xffffff0fu64)
+    p.text(14.0f64, foot + 30.0f64, 11.5f64, 400, text_dim(),
+           stringFrom("Addresses and tokens stay on this Mac, in Lur’s preferences."))
+    this.drawSetButton(width - 12.0f64 - 84.0f64, foot + 13.0f64, 84.0f64, 26.0f64, stringFrom("DONE"), HitKind.setDone,
+                       0, true, true)
+    p.bevel(0.0f64, 0.0f64, width, height, 0x4a4d57ffu64, 0x101114ffu64)
+    p.canvas.end()
+  }
+
+  // The frame and the head of the card of source `s`: its name, how it is doing, and its switch. `ready` is whether
+  // it has the details it needs.
+  [mut effects(heap_alloc)]
+  drawCard([i32] s, [f64] top, [f64] height, [String] name, [bool] ready) {
+    [Painter] p{this.settingsPaint}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    [u64] lcd{this.lcd()}
+    [f64] glide{ease_out(this.switchGlide[s])}
+    p.canvas.shadow(x, top + 1.0f64, width, height, 3.0f64, 12.0f64, 3.0f64, 0x00000066u64)
+    p.canvas.gradient(x, top, width, height, 3.0f64, 0x34373effu64, 0x2c2e35ffu64, true)
+    p.canvas.gradient(x, top, width, 32.0f64, 3.0f64, 0x41444cffu64, 0x363940ffu64, true)
+    p.rect(x + 1.0f64, top + 32.0f64, width - 2.0f64, 1.0f64, 0x1a1b1fffu64)
+    p.rect(x + 1.0f64, top + 33.0f64, width - 2.0f64, 1.0f64, 0xffffff0du64)
+    p.rect(x + 3.0f64, top + 1.0f64, width - 6.0f64, 1.0f64, 0xffffff26u64)
+    p.canvas.strokeRect(x + 0.5f64, top + 0.5f64, width - 1.0f64, height - 1.0f64, 3.0f64, 1.0f64, 0x15161affu64)
+    // The source's own colour down the left edge, faint while it is off.
+    [u64 mut] tint{0x9aa0acffu64}
+    if(s == 1) {
+      tint = 0xe5a00dffu64
+    }
+    if(s == 2) {
+      tint = 0xa66bd8ffu64
+    }
+    p.round(x + 1.0f64, top + 1.0f64, 3.0f64, height - 2.0f64, 1.5f64, with_alpha(tint, 0.22f64 + 0.78f64 * glide))
+    [u64] glyph{mix_color(text_dim(), text_bright(), glide)}
+    if(s == 0) {
+      // A folder.
+      p.round(x + 15.0f64, top + 10.0f64, 7.0f64, 4.0f64, 1.0f64, glyph)
+      p.round(x + 15.0f64, top + 12.0f64, 15.0f64, 10.0f64, 1.5f64, glyph)
+    } else {
+      // A server: two units, each with its light.
+      p.canvas.strokeRect(x + 16.0f64, top + 9.5f64, 13.0f64, 5.5f64, 1.0f64, 1.3f64, glyph)
+      p.canvas.strokeRect(x + 16.0f64, top + 17.0f64, 13.0f64, 5.5f64, 1.0f64, 1.3f64, glyph)
+      p.canvas.fillCircle(x + 19.0f64, top + 12.25f64, 1.0f64, with_alpha(tint, 0.3f64 + 0.7f64 * glide))
+      p.canvas.fillCircle(x + 19.0f64, top + 19.75f64, 1.0f64, with_alpha(tint, 0.3f64 + 0.7f64 * glide))
+    }
+    p.text(x + 40.0f64, top + 21.0f64, 13.5f64, 600, text_bright(), name)
+    // The switch: its knob slides, and its bed fills with the readout colour.
+    [f64] sx{x + width - 12.0f64 - 30.0f64}
+    [f64] sy{top + 8.0f64}
+    [bool] overSwitch{this.setOver(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64)}
+    p.round(sx, sy, 30.0f64, 16.0f64, 8.0f64, 0x0a0c0fffu64)
+    p.round(sx + 1.0f64, sy + 1.0f64, 28.0f64, 14.0f64, 7.0f64, mix_color(0x202228ffu64, lcd, glide * 0.92f64))
+    p.round(sx + 2.0f64, sy + 1.0f64, 26.0f64, 5.0f64, 3.0f64, 0x00000038u64)
+    [f64] kx{sx + 8.0f64 + 14.0f64 * glide}
+    p.canvas.fillCircle(kx, sy + 9.0f64, 6.5f64, 0x00000073u64)
+    [u64 mut] knob{0xd0d3daffu64}
+    if(overSwitch) {
+      knob = 0xffffffffu64
+    }
+    p.canvas.fillCircle(kx, sy + 8.0f64, 6.0f64, knob)
+    p.canvas.fillCircle(kx, sy + 6.5f64, 3.5f64, 0xffffff59u64)
+    this.setHit(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64, HitKind.setSwitch, s)
+    // How it is doing, in a word.
+    [SourceStatus] status{this.sources[s].status}
+    [mut] word{stringFrom("Off")}
+    [u64 mut] ink{text_dim()}
+    [u64 mut] dotFill{0x00000000u64}
+    [mut] dotRing{text_dim()}
+    if(this.sources[s].on) {
+      if(!ready) {
+        word = stringFrom("Not set up")
+      } else {
+        if(status == SourceStatus.connecting) {
+          word = stringFrom("Connecting…")
+          if(s == 0) {
+            word = stringFrom("Reading…")
+          }
+          dotFill = with_alpha(text_normal(), 0.6f64 + 0.4f64 * sine(this.now / 160.0f64))
+          dotRing = dotFill
+        }
+        if(status == SourceStatus.connected) {
+          word = stringFrom("Connected")
+          if(s == 0) {
+            word = stringFrom("Ready")
+          }
+          ink = text_normal()
+          dotFill = lcd
+          dotRing = lcd
+        }
+        if(status == SourceStatus.offline) {
+          word = stringFrom("Can’t connect")
+          if(s == 0) {
+            word = stringFrom("Can’t open")
+          }
+          ink = warm_red()
+          dotFill = warm_red()
+          dotRing = warm_red()
+        }
+      }
+    }
+    if(s == 1 && this.plexSign != 0) {
+      word = stringFrom("Signing in…")
+      ink = text_dim()
+      dotFill = with_alpha(text_normal(), 0.6f64 + 0.4f64 * sine(this.now / 160.0f64))
+      dotRing = dotFill
+    }
+    [f64] right{sx - 14.0f64}
+    p.textRight(right, top + 20.5f64, 11.5f64, 400, ink, word)
+    p.dot(right - p.width(11.5f64, 400, word) - 9.0f64, top + 16.5f64, dotFill, dotRing)
+  }
+
+  // The sunken well of slot `f` with its label; the text field sits on it. It lights up while its field has the
+  // keyboard.
+  [mut effects(heap_alloc)]
+  drawWell([i32] f, [String] label) {
+    [Painter] p{this.settingsPaint}
+    [f64] x{settings_well_x()}
+    [f64] y{settings_well_y(f)}
+    [f64] width{settings_well_width(f)}
+    [u64] lcd{this.lcd()}
+    [bool] focused{this.settingsFocus != 0u64 && this.settingsFocus == this.settingsField(f)}
+    p.label(26.0f64, y + 17.0f64, text_dim(), label)
+    if(focused) {
+      p.canvas.shadow(x, y, width, 26.0f64, 2.0f64, 10.0f64, 0.0f64, with_alpha(lcd, 0.5f64))
+    }
+    p.well(x, y, width, 26.0f64, well_black())
+    p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, 2.0f64, 0x00000059u64)
+    if(focused) {
+      p.frame(x, y, width, 26.0f64, lcd)
+    } else {
+      if(this.setOver(x, y, width, 26.0f64)) {
+        p.frame(x, y, width, 26.0f64, 0x4a4d57ffu64)
+      }
+    }
+    this.setHit(x, y, width, 26.0f64, HitKind.setField, f)
+  }
+
+  // SHOW or HIDE at the end of the well of a secret.
+  [mut effects(heap_alloc)]
+  drawReveal([i32] s, [i32] f, [bool] shown) {
+    [Painter] p{this.settingsPaint}
+    [f64] x{settings_well_x() + settings_well_width(f) - 45.0f64}
+    [f64] y{settings_well_y(f)}
+    [mut] word{stringFrom("SHOW")}
+    if(shown) {
+      word = stringFrom("HIDE")
+    }
+    [u64 mut] ink{text_dim()}
+    if(this.setOver(x, y, 44.0f64, 26.0f64)) {
+      ink = text_bright()
+    }
+    p.rect(x, y + 6.0f64, 1.0f64, 14.0f64, 0x2a2d33ffu64)
+    p.label(x + (44.0f64 - p.labelWidth(word)) / 2.0f64, y + 17.0f64, ink, word)
+    this.setHit(x, y + 1.0f64, 44.0f64, 24.0f64, HitKind.setReveal, s)
+  }
+
+  // A button with a label in capitals. `lit` writes the label in the readout colour (what to press next); one that
+  // is not `enabled` lies flat and takes no press.
+  [mut effects(heap_alloc)]
+  drawSetButton([f64] x, [f64] y, [f64] width, [f64] height, [String] label, [HitKind] kind, [i32] index,
+                [bool] enabled, [bool] lit) {
+    [Painter] p{this.settingsPaint}
+    [bool] over{this.setOver(x, y, width, height)}
+    [bool] down{enabled && over && this.settingsPressed == kind && this.settingsPressedIndex == index}
+    [u64] lcd{this.lcd()}
+    [u64 mut] ink{text_normal()}
+    if(lit) {
+      ink = text_bright()
+    }
+    if(enabled) {
+      if(lit && !down) {
+        p.canvas.shadow(x, y, width, height, 0.0f64, 9.0f64, 0.0f64, with_alpha(lcd, 0.28f64))
+      }
+      p.button(x, y, width, height, down)
+      if(lit) {
+        // The button to press next: its face takes the readout colour, with a lamp along its foot.
+        p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, with_alpha(lcd, 0.2f64))
+        p.rect(x + 3.0f64, y + height - 4.0f64, width - 6.0f64, 2.0f64, with_alpha(lcd, 0.95f64))
+      }
+      if(over && !down) {
+        p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, 0xffffff12u64)
+        ink = text_bright()
+      }
+      this.setHit(x, y, width, height, kind, index)
+    } else {
+      p.rect(x, y, width, height, 0x2f3138ffu64)
+      p.frame(x, y, width, height, 0x202227ffu64)
+      ink = with_alpha(text_dim(), 0.6f64)
+    }
+    [f64 mut] nudge{0.0f64}
+    if(down) {
+      nudge = 1.0f64
+    }
+    p.label(x + (width - p.labelWidth(label)) / 2.0f64, y + height / 2.0f64 + 3.5f64 + nudge, ink, label)
+  }
+
+  // A sign before a line of news: 1 a turning spinner (working), 2 a tick (done), 3 a warning.
+  [mut effects(heap_alloc)]
+  drawMark([i32] mark, [f64] cx, [f64] cy) {
+    [Painter] p{this.settingsPaint}
+    if(mark == 1) {
+      [f64] turn{this.now / 720.0f64}
+      [i32] lead{convert<i32>((turn - round_down(turn)) * 8.0f64)}
+      for([i32 mut] i{0}; i < 8; ++i) {
+        [f64] angle{convert<f64>(i) * 0.785398f64}
+        [i32] age{remainder(lead - i + 8, 8)}
+        p.canvas.fillCircle(cx + sine(angle + 1.570796f64) * 5.0f64, cy + sine(angle) * 5.0f64, 1.3f64,
+                            with_alpha(text_bright(), 1.0f64 - convert<f64>(age) / 9.0f64))
+      }
+    }
+    if(mark == 2) {
+      [u64] lcd{this.lcd()}
+      p.canvas.line(cx - 4.5f64, cy + 0.5f64, cx - 1.5f64, cy + 3.5f64, 1.8f64, lcd)
+      p.canvas.line(cx - 1.5f64, cy + 3.5f64, cx + 4.5f64, cy - 3.5f64, 1.8f64, lcd)
+    }
+    if(mark == 3) {
+      p.canvas.fillCircle(cx, cy, 6.0f64, warm_red())
+      p.rect(cx - 0.75f64, cy - 3.5f64, 1.5f64, 4.5f64, 0x1b1d22ffu64)
+      p.rect(cx - 0.75f64, cy + 2.0f64, 1.5f64, 1.5f64, 0x1b1d22ffu64)
+    }
+  }
+
+  // The card of the music folder: the folder, a button to choose another, and what was found in it.
+  [mut effects(heap_alloc)]
+  drawLocalCard() {
+    [Painter] p{this.settingsPaint}
+    [f64] top{settings_card_top(0)}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    this.drawCard(0, top, 100.0f64, stringFrom("Local files"), true)
+    this.drawWell(0, stringFrom("FOLDER"))
+    this.drawSetButton(x + width - 14.0f64 - 78.0f64, top + 42.0f64, 78.0f64, 26.0f64, stringFrom("CHOOSE…"),
+                       HitKind.setChoose, 0, true, false)
+    [String] typed{this.draftFolder.view().trim().toOwned()}
+    [mut] folder{typed}
+    if(folder.count() == 0) {
+      folder = music_folder()
+    }
+    [SourceStatus] status{this.sources[0].status}
+    [mut] line{stringFrom("Off. Lur isn’t reading this folder.")}
+    [u64 mut] ink{text_normal()}
+    [i32 mut] mark{0}
+    if(!typed.view().equals(this.musicFolder.view())) {
+      line = stringFrom("Press Return to use this folder.")
+      ink = text_bright()
+    } else {
+      if(this.sources[0].on && status == SourceStatus.connecting) {
+        mark = 1
+        line = stringFrom("Reading ") + folder_name(folder.view()) + stringFrom("… ") +
+               counted(this.scanned.count(), stringFrom("track"), stringFrom("tracks")) + stringFrom(" so far")
+      }
+      if(this.sources[0].on && status == SourceStatus.connected) {
+        mark = 2
+        line = this.sourceSummary(0)
+        ink = text_bright()
+      }
+      if(this.sources[0].on && status == SourceStatus.offline) {
+        mark = 3
+        line = this.sources[0].problem
+        ink = warm_red()
+      }
+    }
+    [f64 mut] textX{x + 14.0f64}
+    if(mark != 0) {
+      this.drawMark(mark, textX + 6.0f64, top + 82.5f64)
+      textX = textX + 20.0f64
+    }
+    p.text(textX, top + 87.0f64, 12.5f64, 400, ink, p.fit(line, 12.5f64, 400, x + width - 14.0f64 - textX))
+  }
+
+  // The card of a server source (1 Plex, 2 Jellyfin): its address and its secret, what is going on in a line or
+  // two, and the button for what comes next.
+  [mut effects(heap_alloc)]
+  drawServerCard([i32] s) {
+    [Painter] p{this.settingsPaint}
+    [f64] top{settings_card_top(s)}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    [u64] lcd{this.lcd()}
+    [mut] savedUrl{this.jellyfinUrl}
+    [mut] savedSecret{this.jellyfinKey}
+    [mut] name{stringFrom("Jellyfin")}
+    [mut] secretLabel{stringFrom("API KEY")}
+    [mut] secretWord{stringFrom("an API key")}
+    [i32 mut] first{3}
+    [bool mut] shown{this.jellyfinReveal}
+    if(s == 1) {
+      savedUrl = this.plexUrl
+      savedSecret = this.plexToken
+      name = stringFrom("Plex")
+      secretLabel = stringFrom("TOKEN")
+      secretWord = stringFrom("your token")
+      first = 1
+      shown = this.plexReveal
+    }
+    [String] address{this.typedAddress(s)}
+    [String] secret{this.typedSecret(s)}
+    [String] place{host_port_of(address.view())}
+    [bool] filled{address.count() > 0 && secret.count() > 0}
+    [bool] saved{savedUrl.count() > 0 && savedSecret.count() > 0}
+    [bool] edited{!address.view().equals(savedUrl.view()) || !secret.view().equals(savedSecret.view())}
+    [bool] on{this.sources[s].on}
+    // How far a sign-in to Plex is (0 when there is none).
+    [i32 mut] sign{0}
+    if(s == 1) {
+      sign = this.plexSign
+    }
+    this.drawCard(s, top, 150.0f64, name, saved)
+    if(sign == 4) {
+      this.drawServerList(top)
+      return()
+    }
+    this.drawWell(first, stringFrom("SERVER"))
+    this.drawWell(first + 1, secretLabel)
+    this.drawReveal(s, first + 1, shown)
+    // What the card has to say, and what its button does next.
+    [SourceStatus] status{this.sources[s].status}
+    [mut] line{String{}}
+    [u64 mut] lineInk{text_normal()}
+    [mut] note{String{}}
+    [bool mut] help{false}
+    [i32 mut] mark{0}
+    [mut] action{stringFrom("CONNECT")}
+    [bool mut] canAct{filled}
+    [bool mut] lit{filled}
+    if(!filled) {
+      help = true
+      line = stringFrom("Add the server’s address and ") + secretWord + stringFrom(".")
+      if(address.count() > 0) {
+        line = stringFrom("Now add ") + secretWord + stringFrom(".")
+      }
+      if(secret.count() > 0) {
+        line = stringFrom("Now add the server’s address.")
+      }
+    }
+    if(filled && edited) {
+      help = true
+      line = stringFrom("Ready to connect to ") + place + stringFrom(".")
+      lineInk = text_bright()
+    }
+    if(filled && !edited && !on) {
+      line = stringFrom("Off. Your details are kept.")
+      note = place
+    }
+    if(filled && !edited && on) {
+      if(status == SourceStatus.connecting) {
+        mark = 1
+        line = stringFrom("Contacting ") + place + stringFrom("…")
+        action = stringFrom("CONNECTING")
+        canAct = false
+        lit = false
+      }
+      if(status == SourceStatus.connected) {
+        mark = 2
+        line = this.sources[s].server
+        lineInk = text_bright()
+        note = this.sourceSummary(s)
+        action = stringFrom("REFRESH")
+        lit = false
+      }
+      if(status == SourceStatus.offline) {
+        mark = 3
+        line = this.sources[s].problem
+        lineInk = warm_red()
+        note = this.sources[s].hint
+        help = note.count() == 0
+        action = stringFrom("RETRY")
+      }
+    }
+    // Plex can also be signed in to, which finds the server and its token: the button for it stands where Connect
+    // has nothing to connect with, and while it goes on the card tells how far it is.
+    [HitKind mut] actKind{HitKind.setConnect}
+    [f64 mut] actWidth{100.0f64}
+    [bool mut] forget{saved}
+    [mut] helpText{stringFrom("How do I find my token? ↗")}
+    [HitKind mut] helpKind{HitKind.setHelp}
+    [bool mut] link{true}
+    if(s == 1 && sign == 0) {
+      if(!filled) {
+        action = stringFrom("SIGN IN WITH PLEX")
+        actKind = HitKind.setSignIn
+        actWidth = 150.0f64
+        canAct = true
+        lit = true
+        if(address.count() == 0 && secret.count() == 0) {
+          line = stringFrom("Sign in, or add a server by hand.")
+        }
+        if(this.plexSignProblem.count() > 0) {
+          mark = 3
+          line = this.plexSignProblem
+          lineInk = warm_red()
+          note = this.plexSignHint
+          help = note.count() == 0
+        }
+      } else {
+        if(help && !edited && on && status == SourceStatus.offline) {
+          // The token was refused: signing in gets a new one.
+          helpText = stringFrom("Sign in with Plex instead ↗")
+          helpKind = HitKind.setSignIn
+        }
+      }
+    }
+    if(sign != 0) {
+      mark = 1
+      lineInk = text_bright()
+      note = String{}
+      help = false
+      action = stringFrom("CANCEL")
+      actKind = HitKind.setSignCancel
+      canAct = true
+      lit = false
+      forget = false
+      if(sign == 1) {
+        line = stringFrom("Asking Plex for a sign-in page…")
+      }
+      if(sign == 2) {
+        line = stringFrom("Finish signing in in your browser.")
+        help = true
+        helpText = stringFrom("Open the sign-in page again ↗")
+        helpKind = HitKind.setSignPage
+      }
+      if(sign == 3) {
+        line = stringFrom("Signed in. Finding your servers…")
+      }
+      if(sign == 5) {
+        [String] chosen{this.plexServerNames[this.plexPick]}
+        line = stringFrom("Reaching ") + chosen + stringFrom("…")
+      }
+    }
+    if(s == 2) {
+      helpText = stringFrom("Make one in your server’s Dashboard, under API Keys.")
+      link = false
+      if(address.count() > 0) {
+        helpText = stringFrom("Make one in your Dashboard, under API Keys ↗")
+        link = true
+      }
+    }
+    [f64] rowY{top + 108.0f64}
+    [f64] actX{x + width - 14.0f64 - actWidth}
+    this.drawSetButton(actX, rowY + 5.0f64, actWidth, 26.0f64, action, actKind, s, canAct, lit)
+    [f64 mut] limitX{actX - 12.0f64}
+    if(forget) {
+      this.drawSetButton(actX - 78.0f64, rowY + 5.0f64, 70.0f64, 26.0f64, stringFrom("FORGET"), HitKind.setForget, s, true,
+                         false)
+      limitX = actX - 90.0f64
+    }
+    [f64 mut] textX{x + 14.0f64}
+    if(mark != 0) {
+      this.drawMark(mark, textX + 6.0f64, rowY + 10.0f64)
+      textX = textX + 20.0f64
+    }
+    p.text(textX, rowY + 14.5f64, 12.5f64, 400, lineInk, p.fit(line, 12.5f64, 400, limitX - textX))
+    if(help) {
+      // Where the secret comes from (Plex's own page on it, or the server's dashboard, where a key is made), or
+      // what else to do.
+      [f64] helpWidth{p.width(11.5f64, 400, helpText)}
+      [u64 mut] helpInk{text_dim()}
+      if(link) {
+        // A link: underlined, and brighter under the pointer.
+        helpInk = mix_color(lcd, text_bright(), 0.25f64)
+        [f64 mut] under{0.4f64}
+        if(this.setOver(textX, rowY + 19.0f64, helpWidth, 16.0f64)) {
+          helpInk = text_bright()
+          under = 0.9f64
+        }
+        p.rect(textX, rowY + 32.5f64, helpWidth, 1.0f64, with_alpha(helpInk, under))
+        this.setHit(textX, rowY + 19.0f64, helpWidth, 16.0f64, helpKind, s)
+      }
+      p.text(textX, rowY + 30.0f64, 11.5f64, 400, helpInk, helpText)
+    } else {
+      if(note.count() > 0) {
+        p.text(textX, rowY + 30.0f64, 11.5f64, 400, text_dim(), p.fit(note, 11.5f64, 400, limitX - textX))
+      }
+    }
+  }
+
+  // The servers of the account that signed in to Plex, where the card has its fields: the user chooses the one to
+  // play from. Three show at a time; the wheel brings the rest.
+  [mut effects(heap_alloc)]
+  drawServerList([f64] top) {
+    [Painter] p{this.settingsPaint}
+    [f64] x{26.0f64}
+    [f64] width{settings_width() - 52.0f64}
+    [f64] listY{top + 40.0f64}
+    [i32] count{this.plexServerNames.count()}
+    this.plexListScroll = limit(this.plexListScroll, 0.0f64, most(0.0f64, convert<f64>(count - 3) * 22.0f64))
+    [i32] first{convert<i32>(this.plexListScroll / 22.0f64 + 0.5f64)}
+    p.well(x, listY, width, 66.0f64, well_black())
+    p.rect(x + 1.0f64, listY + 1.0f64, width - 2.0f64, 2.0f64, 0x00000059u64)
+    [f64 mut] right{x + width - 12.0f64}
+    if(count > 3) {
+      // Where the three are among them all.
+      [f64] thumb{64.0f64 * 3.0f64 / convert<f64>(count)}
+      [f64] travel{(64.0f64 - thumb) * convert<f64>(first) / convert<f64>(count - 3)}
+      p.round(x + width - 6.0f64, listY + 1.0f64 + travel, 3.0f64, thumb, 1.5f64, 0x4a4d57ffu64)
+      right = right - 6.0f64
+    }
+    for([i32 mut] v{0}; v < 3 && first + v < count; ++v) {
+      [i32] index{first + v}
+      [f64] ry{listY + convert<f64>(v) * 22.0f64}
+      [bool] over{this.setOver(x + 1.0f64, ry, width - 2.0f64, 22.0f64)}
+      [bool] down{over && this.settingsPressed == HitKind.setServer && this.settingsPressedIndex == index}
+      [u64 mut] ink{text_normal()}
+      if(over) {
+        p.rect(x + 1.0f64, ry + 1.0f64, width - 2.0f64, 21.0f64, 0xffffff14u64)
+        ink = text_bright()
+      }
+      if(down) {
+        p.rect(x + 1.0f64, ry + 1.0f64, width - 2.0f64, 21.0f64, with_alpha(this.lcd(), 0.22f64))
+      }
+      if(v > 0) {
+        p.rect(x + 8.0f64, ry, width - 16.0f64, 1.0f64, 0xffffff0au64)
+      }
+      p.canvas.strokeRect(x + 10.0f64, ry + 6.0f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, ink)
+      p.canvas.strokeRect(x + 10.0f64, ry + 12.5f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, ink)
+      [String] note{this.plexServerNotes[index]}
+      [String] name{this.plexServerNames[index]}
+      [f64] noteWidth{p.width(11.5f64, 400, note)}
+      p.textRight(right, ry + 15.5f64, 11.5f64, 400, text_dim(), note)
+      p.text(x + 30.0f64, ry + 15.5f64, 12.5f64, 500, ink, p.fit(name, 12.5f64, 500, right - noteWidth - 16.0f64 - x - 30.0f64))
+      this.setHit(x + 1.0f64, ry, width - 2.0f64, 22.0f64, HitKind.setServer, index)
+    }
+    // What to do, and the way out.
+    [f64] rowY{top + 108.0f64}
+    [f64] actX{settings_width() - 26.0f64 - 100.0f64}
+    this.drawSetButton(actX, rowY + 5.0f64, 100.0f64, 26.0f64, stringFrom("CANCEL"), HitKind.setSignCancel, 1, true, false)
+    [mut] line{stringFrom("Choose the server to play from.")}
+    [u64 mut] lineInk{text_bright()}
+    [f64 mut] textX{26.0f64}
+    if(this.plexSignProblem.count() > 0) {
+      this.drawMark(3, textX + 6.0f64, rowY + 10.0f64)
+      textX = textX + 20.0f64
+      line = this.plexSignProblem
+      lineInk = warm_red()
+    }
+    p.text(textX, rowY + 14.5f64, 12.5f64, 400, lineInk, p.fit(line, 12.5f64, 400, actX - 12.0f64 - textX))
+    [mut] found{counted(count, stringFrom("server"), stringFrom("servers"))}
+    found.append(" on your Plex account")
+    p.text(textX, rowY + 30.0f64, 11.5f64, 400, text_dim(), found)
   }
 
   [effects(none)]
@@ -4063,6 +5557,59 @@ Lur() {
       at = at + 10.0f64
     }
   }
+}
+
+// The settings window in units: its size, where the card of each source starts, and the well of each field (26
+// high).
+[f64 effects(none)]
+settings_width() {
+  return(520.0f64)
+}
+
+[f64 effects(none)]
+settings_height() {
+  return(522.0f64)
+}
+
+[f64 effects(none)]
+settings_card_top([i32] s) {
+  if(s == 1) {
+    return(150.0f64)
+  }
+  if(s == 2) {
+    return(310.0f64)
+  }
+  return(40.0f64)
+}
+
+[f64 effects(none)]
+settings_well_x() {
+  return(104.0f64)
+}
+
+[f64 effects(none)]
+settings_well_y([i32] f) {
+  if(f == 0) {
+    return(82.0f64)
+  }
+  if(f == 1) {
+    return(192.0f64)
+  }
+  if(f == 2) {
+    return(224.0f64)
+  }
+  if(f == 3) {
+    return(352.0f64)
+  }
+  return(384.0f64)
+}
+
+[f64 effects(none)]
+settings_well_width([i32] f) {
+  if(f == 0) {
+    return(304.0f64)
+  }
+  return(390.0f64)
 }
 
 [f64 effects(none)]

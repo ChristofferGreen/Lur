@@ -54,6 +54,19 @@ HitKind {
   navArtistToggle
   navTrack
   retry
+  // The settings window.
+  setSwitch
+  setField
+  setReveal
+  setChoose
+  setConnect
+  setForget
+  setHelp
+  setSignIn
+  setSignCancel
+  setSignPage
+  setServer
+  setDone
 }
 
 [struct]
@@ -110,8 +123,9 @@ SourceState() {
   // The server or account it reads, as the header names it ("Living Room NAS", "On this Mac").
   [String mut] server{String{}}
   [String mut] serverMeta{String{}}
-  // Why it is offline, for the message under the header.
+  // Why it is offline, for the message under the header, and what to try (the settings window shows both).
   [String mut] problem{String{}}
+  [String mut] hint{String{}}
   // The open parts of its tree in the sources panel.
   [bool mut] playlistsOpen{true}
   [bool mut] albumsOpen{false}

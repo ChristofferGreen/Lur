@@ -21,7 +21,12 @@ through PrimeStruct's native UI.
   an A–Z range filter. Double-click a track, album or artist to add it to the shown playlist and play it, or drag it
   into the playlist. Drag the divider to resize; the arrow or a double-click tucks the panel away. The footer switches
   sources on and off.
-- Settings (⌘,): music folder, Plex server and token, Jellyfin server and API key.
+- Sources (Settings…, ⌘,): a window in the player's skin with a card for each source: its switch, how it is doing,
+  and what it needs (the music folder; a Plex server and token; a Jellyfin server and API key). Connect, or Return,
+  tries the server at once and the card says what came of it: the server's name and what it holds, or what went wrong
+  (no answer, a refused token, something else answering at that address) and what to try. Tokens are hidden until
+  SHOW; Forget removes a server's details. It opens at the player's scale. Plex needs neither typed: Sign in with
+  Plex finds the server and its token.
 - The window scales: drag a corner or a side and the whole player grows or shrinks (0.75× to 3×); drag the top or
   bottom edge to make the playlist and sources taller or shorter. A scaling drag stops at the edge of the screen,
   giving up playlist height first. The size is remembered.
@@ -59,11 +64,21 @@ preferences.
 
 ### Plex and Jellyfin
 
-- **Plex:** the server address (for example `http://192.168.1.10:32400`) and an `X-Plex-Token`
+- **Plex:** press **Sign in with Plex**. Plex's own sign-in page opens in the browser (the password is typed there,
+  never in Lur); once you are through, Lur lists the servers of the account, asks which one when there are several,
+  and tries that server's addresses (on this network first, then from outside, then Plex's relay) until one answers.
+  What it keeps is that address and the server's token, the same two things that can be typed by hand: the server
+  address and an `X-Plex-Token`
   ([how to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)).
-  Plex playlists show up read-only; add music to Lur's own playlists.
-- **Jellyfin:** the server address (for example `http://192.168.1.10:8096`) and an API key from the dashboard
-  (Administration → API Keys).
+  Cancel, Escape or closing the window gives a sign-in up. Plex playlists show up read-only; add music to Lur's own
+  playlists.
+- **Jellyfin:** the server address and an API key from the dashboard (Administration → API Keys). A key belongs to no
+  user, so Lur reads the library of the first user the server lists.
+
+An address can be typed short: `192.168.1.10` becomes `http://192.168.1.10:32400` for Plex and `…:8096` for Jellyfin
+(the usual ports, added when neither `http://` nor a port is typed); a path after the host is dropped. A whole Plex link
+pasted into the token field leaves just its `X-Plex-Token`. The first question to a server waits 8 seconds for an
+answer.
 
 Local servers over plain `http://` need the app to allow local networking; the bundle's `Info.plist` sets
 `NSAllowsLocalNetworking`.
@@ -88,6 +103,19 @@ python3 tools/make_demo_servers.py out/fixtures test/library
 python3 tools/serve_demo_servers.py out/fixtures ~/Music/some-album 18400
 ```
 
-Then set both servers to `http://127.0.0.1:18400` in Settings, with any token and key.
+Then enter `127.0.0.1:18400` for both servers in Settings, with any token and key.
+
+The same script stands in for plex.tv, to try Sign in with Plex without an account: its sign-in page signs a demo
+account in as soon as the browser opens it, and the account has three servers, of which only the first answers. Lur
+asks it instead of plex.tv while the preference `plexTvLocalPort` names its port:
+
+```sh
+defaults write com.christoffergreen.lur plexTvLocalPort -int 18400
+defaults delete com.christoffergreen.lur plexTvLocalPort    # back to plex.tv
+```
 
 ![Lur playing, rendered headless](docs/renders/01-playing.png)
+
+![The Sources window, rendered headless](docs/renders/12-sources.png)
+
+![Choosing a server after signing in to Plex, rendered headless](docs/renders/13-plex-servers.png)

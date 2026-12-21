@@ -60,6 +60,115 @@ trim_slash([StringView] url) {
   return(url.slice(0, end).toOwned())
 }
 
+// The address Lur asks a server at, from what was typed: "nas.local" gives "http://nas.local:32400" (`port`, the
+// service's usual one, when neither "http://" nor a port was typed). A path, a query and the spaces around the
+// address are dropped; "" when nothing names a host.
+[String effects(heap_alloc)]
+server_address([StringView] typed, [i32] port) {
+  [StringView] text{typed.trim()}
+  [mut] scheme{stringFrom("http://")}
+  [mut] start{0}
+  [bool mut] bare{true}
+  [i32] mark{text.indexOf(stringFrom("://").view())}
+  if(mark >= 0) {
+    bare = false
+    start = mark + 3
+    [String] lower{text.slice(0, mark).toAsciiLower()}
+    if(lower.view().equalsText("https")) {
+      scheme = stringFrom("https://")
+    }
+  }
+  [mut] end{start}
+  [bool mut] hasPort{false}
+  [bool mut] bracket{false}
+  [bool mut] going{true}
+  while(going && end < text.count()) {
+    [i32] byte{convert<i32>(text.byteAt(end))}
+    if(byte == 47 || byte == 63 || byte == 35 || byte == 32) {
+      going = false
+    } else {
+      // An IPv6 address keeps its colons inside brackets.
+      if(byte == 91) {
+        bracket = true
+      }
+      if(byte == 93) {
+        bracket = false
+      }
+      if(byte == 58 && !bracket) {
+        hasPort = true
+      }
+      end = end + 1
+    }
+  }
+  if(end <= start) {
+    return(String{})
+  }
+  [String] host{text.slice(start, end).toOwned()}
+  [mut] out{scheme + host}
+  if(bare && !hasPort) {
+    out.append(":")
+    out = out + stringFromI32(port)
+  }
+  return(out)
+}
+
+// "nas.local:32400" for "http://nas.local:32400/": how a message names a server.
+[String effects(heap_alloc)]
+host_port_of([StringView] url) {
+  [mut] start{url.indexOf(stringFrom("://").view())}
+  if(start < 0) {
+    start = 0
+  } else {
+    start = start + 3
+  }
+  [mut] end{start}
+  while(end < url.count() && convert<i32>(url.byteAt(end)) != 47) {
+    end = end + 1
+  }
+  return(url.slice(start, end).toOwned())
+}
+
+// The secret in what was pasted into a token field: a whole Plex URL gives the value of its X-Plex-Token alone.
+[String effects(heap_alloc)]
+token_in([StringView] typed) {
+  [StringView] text{typed.trim()}
+  [String] name{stringFrom("X-Plex-Token=")}
+  [i32] at{text.indexOf(name.view())}
+  if(at < 0) {
+    return(text.toOwned())
+  }
+  [i32] start{at + name.count()}
+  [mut] end{start}
+  [bool mut] going{true}
+  while(going && end < text.count()) {
+    [i32] byte{convert<i32>(text.byteAt(end))}
+    if(byte == 38 || byte == 35 || byte == 32) {
+      going = false
+    } else {
+      end = end + 1
+    }
+  }
+  return(text.slice(start, end).toOwned())
+}
+
+// "1,204 tracks": a count with its noun, `one` for exactly 1.
+[String effects(heap_alloc)]
+counted([i32] count, [String] one, [String] many) {
+  [String] digits{stringFromI32(count)}
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < digits.count(); ++i) {
+    if(i > 0 && remainder(digits.count() - i, 3) == 0) {
+      out.append(",")
+    }
+    out.pushByte(digits.byteAt(i))
+  }
+  out.append(" ")
+  if(count == 1) {
+    return(out + one)
+  }
+  return(out + many)
+}
+
 // Percent-encoding of everything but letters, digits and "-._~".
 [String effects(heap_alloc)]
 url_encode([StringView] text) {
@@ -103,6 +212,15 @@ text_pref_plexToken() {
     return(String{})
   }
   return(ps_ui_pref_list_get("plexToken", 0))
+}
+
+// What Lur is called to Plex: made once, so that a Plex account lists Lur on this Mac as one device.
+[String effects(heap_alloc)]
+text_pref_plexClient() {
+  if(ps_ui_pref_list_count("plexClient") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("plexClient", 0))
 }
 
 [String effects(heap_alloc)]

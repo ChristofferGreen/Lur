@@ -10,13 +10,61 @@ no sound.
 
 Then, in Lur's settings: Plex server http://127.0.0.1:PORT with any token, Jellyfin server http://127.0.0.1:PORT with
 any API key.
+
+It also stands in for plex.tv, so that "Sign in with Plex" can be tried without an account: it hands out a sign-in
+code, its /auth page signs the demo account in when the browser opens it, and it lists three servers, of which the
+first is this one and the other two do not answer. Lur asks it instead of plex.tv while its preference
+plexTvLocalPort names the port:
+
+    defaults write com.christoffergreen.lur plexTvLocalPort -int PORT
+    defaults delete com.christoffergreen.lur plexTvLocalPort
 """
 
 import http.server
+import json
 import os
 import re
 import sys
 import urllib.parse
+
+# The demo account's sign-in at the stand-in for plex.tv.
+PIN_ID = 4242
+PIN_CODE = "demosigninpagecode"
+ACCOUNT_TOKEN = "demo-account"
+AUTH_PAGE = b"""<!doctype html><meta charset="utf-8"><title>Sign in (demo)</title>
+<body style="font: 16px -apple-system, sans-serif; margin: 4em auto; max-width: 28em">
+<h1>Signed in to the demo account</h1><p id="note">Telling Lur...</p>
+<script>fetch("/auth/claim").then(function () {
+  document.getElementById("note").textContent = "This is the stand-in for Plex's sign-in page. Go back to Lur.";
+});</script>"""
+
+
+def plex_pin(signed_in):
+    """What plex.tv answers about a sign-in code: the account's token once the user has signed in with it."""
+    return {"id": PIN_ID, "code": PIN_CODE, "product": "Lur", "expiresIn": 1800,
+            "authToken": ACCOUNT_TOKEN if signed_in else None}
+
+
+def plex_resources(here, away):
+    """What plex.tv lists for the demo account: a server of its own at the address `here`, one that is shared with
+    it and one that is off (both at `away`), and a player, which is no server."""
+    def connection(address, local):
+        parts = urllib.parse.urlsplit(address)
+        return {"protocol": parts.scheme, "address": parts.hostname, "port": parts.port, "uri": address,
+                "local": local, "relay": False, "IPv6": False}
+
+    def server(name, owned, owner, present, address, local):
+        return {"name": name, "product": "Plex Media Server", "provides": "server", "owned": owned,
+                "sourceTitle": owner, "presence": present, "accessToken": "demo",
+                "connections": [connection(address, local)]}
+
+    return [
+        {"name": "Kitchen speaker", "product": "Plexamp", "provides": "client,player", "owned": True,
+         "sourceTitle": None, "presence": True, "accessToken": "demo", "connections": []},
+        server("Living Room NAS", True, None, True, here, True),
+        server("Studio Mac mini", False, "Ann", True, away, False),
+        server("Cabin", True, None, False, away, False),
+    ]
 
 AUDIO_TYPES = {".flac": "audio/flac", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
                ".wav": "audio/wav"}
@@ -49,6 +97,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     root = ""
     audio = []
+    port = 0
+    signed_in = False
 
     def do_HEAD(self):
         self.answer(False)
@@ -56,8 +106,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.answer(True)
 
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.partition("?")[0] != "/api/v2/pins":
+            return self.send_error(404)
+        # A new code: nobody has signed in with it yet.
+        Handler.signed_in = False
+        self.send_bytes(201, "application/json", json.dumps(plex_pin(False)).encode(), True)
+
+    def send_bytes(self, status, kind, data, body):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if body:
+            self.wfile.write(data)
+
+    def plex_tv(self, path, body):
+        """Answers as plex.tv would; False for a path that is not plex.tv's."""
+        if path == "/auth":
+            self.send_bytes(200, "text/html", AUTH_PAGE, body)
+        elif path == "/auth/claim":
+            Handler.signed_in = True
+            self.send_bytes(200, "application/json", b"{}", body)
+        elif path == "/api/v2/pins/%d" % PIN_ID:
+            self.send_bytes(200, "application/json", json.dumps(plex_pin(Handler.signed_in)).encode(), body)
+        elif path.startswith("/api/v2/pins/"):
+            self.send_error(404)
+        elif path == "/api/v2/resources":
+            if self.headers.get("X-Plex-Token") != ACCOUNT_TOKEN:
+                self.send_error(401)
+                return True
+            # Port 9 is where nothing listens: the two servers that are away refuse at once.
+            servers = plex_resources("http://127.0.0.1:%d" % self.port, "http://127.0.0.1:9")
+            self.send_bytes(200, "application/json", json.dumps(servers).encode(), body)
+        else:
+            return False
+        return True
+
     def answer(self, body):
         path = self.path.partition("?")[0]
+        if self.plex_tv(path, body):
+            return
         if path.startswith("/library/parts/") or (path.startswith("/Audio/") and path.endswith("/stream")):
             if not self.audio:
                 return self.send_error(404)
@@ -111,6 +201,7 @@ def main():
     Handler.root = sys.argv[1]
     Handler.audio = audio_files(sys.argv[2])
     port = int(sys.argv[3]) if len(sys.argv) > 3 else 32400
+    Handler.port = port
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("serving %s and %d audio files on http://127.0.0.1:%d" % (Handler.root, len(Handler.audio), port), flush=True)
     server.serve_forever()

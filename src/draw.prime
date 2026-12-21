@@ -47,6 +47,12 @@ edge_light() {
   return(0x5a5e6affu64)
 }
 
+// What went wrong is written in this.
+[u64 effects(none)]
+warm_red() {
+  return(0xee7d63ffu64)
+}
+
 [u64 effects(none)]
 popup_black() {
   return(0x1b1d22ffu64)

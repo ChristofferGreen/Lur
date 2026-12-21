@@ -30,10 +30,16 @@ SCRIPT="$SCRIPT;move:400:150;move:300:228;tick:4;snap:07-seek-hover;move:400:150
 SCRIPT="$SCRIPT;down:275:314;up:275:314;tick:2;snap:08-picker;down:20:880;up:20:880"
 SCRIPT="$SCRIPT;down:521:347;up:521:347;tick:2;snap:09-menu;down:20:880;up:20:880"
 SCRIPT="$SCRIPT;down:100:792;up:100:792;tick:2;snap:10-albums"
-SCRIPT="$SCRIPT;down:504:275;up:504:275;tick:2;snap:11-collapsed;quit"
+SCRIPT="$SCRIPT;down:504:275;up:504:275;tick:2;snap:11-collapsed"
+# The Sources window (Settings…, command 1) is the second canvas; its second field is the Plex address.
+SCRIPT="$SCRIPT;command:1;canvas:2;focus:2;tick:2;snap:12-sources"
+# Forget the Plex server and sign in to Plex instead: the demo account has three servers to choose from.
+SCRIPT="$SCRIPT;down:340:276;up:340:276;tick:2;down:420:276;up:420:276;tick:60;move:200:192;tick:1;snap:13-plex-servers"
+SCRIPT="$SCRIPT;quit"
 
 mkdir -p out/renders
-PS_UI_HTTP_FIXTURES="$ROOT/out/fixtures" PS_UI_DATA_DIR="$ROOT/out/render-data" PS_UI_MUSIC_DIR="$ROOT/test/library" PS_UI_CANVAS_SNAPSHOTS="$ROOT/out/renders" \
+# The music folder is named from here (the script runs in $ROOT), so the Sources window shows no path of this machine.
+PS_UI_HTTP_FIXTURES="$ROOT/out/fixtures" PS_UI_DATA_DIR="$ROOT/out/render-data" PS_UI_MUSIC_DIR="test/library" PS_UI_CANVAS_SNAPSHOTS="$ROOT/out/renders" \
   PS_UI_CANVAS_SCRIPT="$SCRIPT" ./out/lur
 for svg in out/renders/*.svg; do
   rsvg-convert --zoom 2 -o "${svg%.svg}.png" "$svg"

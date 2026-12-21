@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes HTTP fixtures that stand in for a Plex and a Jellyfin server in headless demo sessions, over the albums of
 make_demo_library.py: Plex ("Living Room NAS") holds every album and the playlist Deep Focus; Jellyfin ("Media PC")
-holds five albums and the playlist Late Night Drive. PrimeStruct's headless backend answers a request with the file at
+holds five albums and the playlist Late Night Drive. They also stand in for plex.tv signing the demo account in and
+listing its servers (see serve_demo_servers.py). PrimeStruct's headless backend answers a request with the file at
 the URL's path, or the file for its path and query (docs/architecture/NativeUiPlan.md section 20).
 
     python3 tools/make_demo_servers.py FIXTURES_DIR LIBRARY_DIR
@@ -14,6 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 from make_demo_library import ALBUMS, safe  # noqa: E402
+from serve_demo_servers import PIN_ID, plex_pin, plex_resources  # noqa: E402
 
 JELLYFIN_ALBUMS = [0, 2, 5, 6, 7]
 DEEP_FOCUS = [[6, 0], [6, 2], [0, 2], [2, 1], [5, 3], [6, 5], [0, 7], [2, 0], [2, 3], [11, 1], [5, 1]]
@@ -76,6 +78,12 @@ def main():
         os.makedirs(os.path.dirname(jelly), exist_ok=True)
         shutil.copy(cover, jelly)
         shutil.copy(cover + ".accent", jelly + ".accent")
+    # plex.tv, for "Sign in with Plex": the code, the demo account signed in with it, and its servers, which all
+    # answer here (a fixture answers for every host).
+    write(root, "identity", {"MediaContainer": {"machineIdentifier": "demo", "version": "1.40"}})
+    write(root, "api/v2/pins/index", plex_pin(False))
+    write(root, "api/v2/pins/%d" % PIN_ID, plex_pin(True))
+    write(root, "api/v2/resources", plex_resources("http://plex.demo:32400", "http://away.demo:32400"))
     # Jellyfin.
     write(root, "System/Info/Public", {"ServerName": "Media PC"})
     write(root, "Users/Me", {"Id": "u1", "Name": "demo"})

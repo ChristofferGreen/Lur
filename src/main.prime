@@ -62,6 +62,7 @@ build_menus() {
   ps_ui_menu_bar_add(controls)
 
   [u64] window{ps_ui_menu_create("Window")}
+  ps_ui_menu_add_item(window, "Close Settings", "cmd+w", 15)
   ps_ui_menu_add_standard(window, 12)
   ps_ui_menu_add_standard(window, 13)
   ps_ui_menu_add_separator(window)
