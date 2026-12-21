@@ -1,6 +1,7 @@
 #!/bin/sh
-# Wraps out/lur in out/Lur.app with macos/Info.plist, so macOS treats it as an app (menu bar name, local network
-# access for Plex and Jellyfin over http).
+# Wraps out/lur in out/Lur.app with macos/Info.plist and the icon macos/Lur.icns, so macOS treats it as an app (menu
+# bar name, icon, local network access for Plex and Jellyfin over http). tools/install.sh builds, bundles and
+# installs in one step.
 #
 #   external/PrimeStruct/build-release/primec build . && tools/bundle.sh && open out/Lur.app
 set -e
@@ -10,5 +11,6 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/out/lur" "$APP/Contents/MacOS/lur"
 cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/macos/Lur.icns" "$APP/Contents/Resources/Lur.icns"
 codesign --force --sign - "$APP" 2>/dev/null || true
 echo "$APP"

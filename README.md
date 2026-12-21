@@ -39,6 +39,18 @@ external/PrimeStruct/build-release/primec build .
 tools/bundle.sh && open out/Lur.app
 ```
 
+`tools/install.sh` does all of it in one step and installs the app: it builds what changed of PrimeStruct and of Lur,
+makes `out/Lur.app`, and puts a copy in `~/Applications` (or the folder given) in place of the one that was there. It
+is what to run when a feature is finished, so that the installed Lur is the current one:
+
+```sh
+tools/install.sh
+```
+
+The app's icon, a record sliding out of its sleeve, is drawn in `macos/icon.svg`. `tools/make_icon.sh` makes
+`macos/Lur.icns` from it (with `rsvg-convert` and macOS's `iconutil`); the `.icns` is in the repository, so a build
+needs neither.
+
 The submodule follows PrimeStruct's `lur-canvas` branch, which adds the canvas, audio and HTTP parts of the native UI
 that Lur draws and plays with.
 

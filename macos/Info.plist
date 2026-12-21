@@ -10,6 +10,8 @@
   <string>com.christoffergreen.lur</string>
   <key>CFBundleExecutable</key>
   <string>lur</string>
+  <key>CFBundleIconFile</key>
+  <string>Lur</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
