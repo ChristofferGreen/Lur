@@ -4,7 +4,8 @@ make_demo_library.py: Plex ("Living Room NAS") holds every album, in two music l
 a library of films, which is none of Lur's business), and the playlist Deep Focus; Jellyfin ("Media PC") holds five
 albums and the playlist Late Night Drive. A list is written whole: Lur asks for it a page at a time, a fixture answers
 every page with all of it, and serve_demo_servers.py cuts the pages out. They also stand in for plex.tv signing the demo account in and
-listing its servers (see serve_demo_servers.py). PrimeStruct's headless backend answers a request with the file at
+listing its servers, and for Last.fm signing the demo listener in, counting the plays of every track of the demo
+library and taking what it is sent (see serve_demo_servers.py). PrimeStruct's headless backend answers a request with the file at
 the URL's path, or the file for its path and query (docs/architecture/NativeUiPlan.md section 20).
 
     python3 tools/make_demo_servers.py FIXTURES_DIR LIBRARY_DIR
@@ -14,10 +15,12 @@ import json
 import os
 import shutil
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(__file__))
 from make_demo_library import ALBUMS, safe  # noqa: E402
-from serve_demo_servers import PIN_ID, plex_pin, plex_resources  # noqa: E402
+from serve_demo_servers import (LASTFM_KEY, LASTFM_SECRET, LASTFM_SESSION, LASTFM_TOKEN, LASTFM_USER,  # noqa: E402
+                                lastfm_answer, lastfm_new, lastfm_signature, PIN_ID, plex_pin, plex_resources)
 
 JELLYFIN_ALBUMS = [0, 2, 5, 6, 7]
 # The albums of the Plex server's second music library; the others are in the first.
@@ -36,6 +39,22 @@ def write(root, path, data):
             out.write(data)
         else:
             json.dump(data, out, indent=1)
+
+
+def lastfm_fixture(root, call, signed, state):
+    """The fixture that answers a GET of the stand-in for Last.fm: `call` is the parameters as Lur sends them, in its
+    order (the method, what it asks, then the key, the signature and the format). The file is named for the query
+    without the key, so a signature that came out wrong finds no file."""
+    params = dict(call, api_key=LASTFM_KEY)
+    query = list(call)
+    if signed:
+        params["api_sig"] = lastfm_signature(params, LASTFM_SECRET)
+        query.append(("api_sig", params["api_sig"]))
+    query.append(("format", "json"))
+    name = "".join("_" + "".join(ch if ch.isascii() and ch.isalnum() else "_"
+                                 for ch in key + "=" + urllib.parse.quote(value, safe="-._~"))
+                   for key, value in query)
+    write(root, "2.0/index_" + name, lastfm_answer(params, state)[1])
 
 
 def plex_track(album, track):
@@ -99,6 +118,18 @@ def main():
     write(root, "api/v2/pins/index", plex_pin(False))
     write(root, "api/v2/pins/%d" % PIN_ID, plex_pin(True))
     write(root, "api/v2/resources", plex_resources("http://plex.demo:32400", "http://away.demo:32400"))
+    # Last.fm: the sign-in (already allowed, since no browser comes by), the listener, every track's plays, and a
+    # yes to whatever is sent (a POST is answered with the file of its address).
+    state = lastfm_new()
+    lastfm_fixture(root, [("method", "auth.getToken")], True, state)
+    state["allowed"] = True
+    lastfm_fixture(root, [("method", "auth.getSession"), ("token", LASTFM_TOKEN)], True, state)
+    lastfm_fixture(root, [("method", "user.getInfo"), ("user", LASTFM_USER)], False, state)
+    for title, artist, year, genre, fmt, rate, kbps, accent, tracks in ALBUMS:
+        for track in tracks:
+            lastfm_fixture(root, [("method", "track.getInfo"), ("artist", artist), ("track", track[0]),
+                                  ("username", LASTFM_USER), ("autocorrect", "1")], False, state)
+    write(root, "2.0/index", {"scrobbles": {"@attr": {"accepted": 1, "ignored": 0}}})
     # Jellyfin.
     write(root, "System/Info/Public", {"ServerName": "Media PC"})
     write(root, "Users/Me", {"Id": "u1", "Name": "demo"})

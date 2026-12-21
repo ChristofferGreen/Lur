@@ -21,8 +21,19 @@ plexTvLocalPort names the port:
 
     defaults write com.christoffergreen.lur plexTvLocalPort -int PORT
     defaults delete com.christoffergreen.lur plexTvLocalPort
+
+And it stands in for Last.fm (its web service at /2.0/ and its page at /api/auth/, which allows the sign-in when the
+browser opens it), for the demo API account whose key and secret are LASTFM_KEY and LASTFM_SECRET below. It checks
+the signature of every call that needs one, counts the plays it is sent, and says on its output what it was told.
+GET /lastfm-demo/away turns it into a Last.fm that is away for the moment (error 16) and /lastfm-demo/back turns it
+back; /lastfm-demo/expire makes it forget the session, as when the user takes Lur's permission away. Lur asks it
+instead of Last.fm while its preference lastfmLocalPort names the port:
+
+    defaults write com.christoffergreen.lur lastfmLocalPort -int PORT
+    defaults delete com.christoffergreen.lur lastfmLocalPort
 """
 
+import hashlib
 import http.server
 import json
 import os
@@ -156,12 +167,118 @@ def audio_files(folder):
     return sorted(found)
 
 
+# The demo account at the stand-in for Last.fm: an API account's key and secret (made up, for this stand-in only),
+# the listener who signs in, and the session the sign-in gets.
+LASTFM_KEY = "0123456789abcdef0123456789abcdef"
+LASTFM_SECRET = "fedcba9876543210fedcba9876543210"
+LASTFM_USER = "demo-listener"
+LASTFM_TOKEN = "demosignintoken"
+LASTFM_SESSION = "demo-session-key"
+LASTFM_PLAYS = 48213
+LASTFM_SIGNED = ("auth.getToken", "auth.getSession", "track.updateNowPlaying", "track.scrobble", "track.love",
+                 "track.unlove")
+LASTFM_PAGE = b"""<!doctype html><meta charset="utf-8"><title>Allow Lur (demo)</title>
+<body style="font: 16px -apple-system, sans-serif; margin: 4em auto; max-width: 28em">
+<h1>Lur may use the demo account</h1><p>This is the stand-in for Last.fm's page. Go back to Lur.</p>"""
+
+
+def lastfm_new():
+    """What the stand-in for Last.fm remembers: whether the sign-in was allowed and the session it gave is good,
+    whether it is away, and what it was sent."""
+    return {"allowed": False, "session": True, "away": False, "scrobbles": [], "loved": set(), "now": None}
+
+
+def lastfm_signature(params, secret):
+    """How Last.fm signs a call: the parameters (but format and callback) by name, name then value, then the secret."""
+    text = "".join(name + params[name] for name in sorted(params, key=lambda name: name.encode())
+                   if name not in ("format", "callback", "api_sig"))
+    return hashlib.md5((text + secret).encode()).hexdigest()
+
+
+def lastfm_plays(artist, track):
+    """How often the demo listener had played a track before today: a number that stays the same, 0 for some."""
+    return sum((artist + "\n" + track).encode()) % 61
+
+
+def lastfm_error(code, message):
+    return 403, {"error": code, "message": message}
+
+
+def lastfm_answer(params, state, say=None):
+    """What Last.fm answers a call with these parameters, as (HTTP status, JSON). `say` is told what the call did."""
+    method = params.get("method", "")
+    if params.get("api_key") != LASTFM_KEY:
+        return lastfm_error(10, "Invalid API key - You must be granted a valid key by last.fm")
+    if method in LASTFM_SIGNED and params.get("api_sig") != lastfm_signature(params, LASTFM_SECRET):
+        return lastfm_error(13, "Invalid method signature supplied")
+    if method == "auth.getToken":
+        state["allowed"] = False
+        return 200, {"token": LASTFM_TOKEN}
+    if method == "auth.getSession":
+        if params.get("token") != LASTFM_TOKEN:
+            return lastfm_error(4, "Invalid authentication token supplied")
+        if not state["allowed"]:
+            return lastfm_error(14, "This token has not been authorized")
+        state["allowed"], state["session"] = False, True
+        return 200, {"session": {"name": LASTFM_USER, "key": LASTFM_SESSION, "subscriber": 0}}
+    if method == "user.getInfo":
+        return 200, {"user": {"name": params.get("user", ""), "playcount": str(LASTFM_PLAYS + len(state["scrobbles"]))}}
+    if method == "track.getInfo":
+        artist, track = params.get("artist", ""), params.get("track", "")
+        if not artist or not track:
+            return lastfm_error(6, "Track not found")
+        info = {"name": track, "artist": {"name": artist}, "listeners": "1204", "playcount": "30157"}
+        if params.get("username"):
+            info["userplaycount"] = str(lastfm_plays(artist, track) + state["scrobbles"].count((artist, track)))
+            info["userloved"] = "1" if (artist, track) in state["loved"] else "0"
+        return 200, {"track": info}
+    if method in LASTFM_SIGNED:
+        if params.get("sk") != LASTFM_SESSION or not state["session"]:
+            return lastfm_error(9, "Invalid session key - Please re-authenticate")
+        if state["away"]:
+            return lastfm_error(16, "The service is temporarily unavailable, please try again.")
+    if method == "track.updateNowPlaying":
+        if not params.get("artist") or not params.get("track"):
+            return lastfm_error(6, "Invalid parameters")
+        state["now"] = (params["artist"], params["track"])
+        if say:
+            say("last.fm now playing: %s - %s" % state["now"])
+        return 200, {"nowplaying": {"artist": {"#text": params["artist"]}, "track": {"#text": params["track"]}}}
+    if method == "track.scrobble":
+        plays = []
+        while "artist[%d]" % len(plays) in params:
+            at = "[%d]" % len(plays)
+            if not params["artist" + at] or not params.get("track" + at) or not params.get("timestamp" + at, "").isdigit():
+                return lastfm_error(6, "Invalid parameters")
+            plays.append((params["artist" + at], params["track" + at]))
+            if say:
+                say("last.fm scrobble: %s - %s (album %s, started %s, %s s)" % (
+                    plays[-1] + (params.get("album" + at, "-"), params["timestamp" + at], params.get("duration" + at, "?"))))
+        if not plays or len(plays) > 50:
+            return lastfm_error(6, "Invalid parameters")
+        state["scrobbles"] += plays
+        return 200, {"scrobbles": {"@attr": {"accepted": len(plays), "ignored": 0}}}
+    if method in ("track.love", "track.unlove"):
+        if not params.get("artist") or not params.get("track"):
+            return lastfm_error(6, "Invalid parameters")
+        (state["loved"].add if method == "track.love" else state["loved"].discard)((params["artist"], params["track"]))
+        if say:
+            say("last.fm %s: %s - %s" % (method, params["artist"], params["track"]))
+        return 200, {}
+    return lastfm_error(3, "Invalid Method - No method with that name in this package")
+
+
+def say(line):
+    print(line, flush=True)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     root = ""
     audio = []
     port = 0
     signed_in = False
+    lastfm = lastfm_new()
 
     def do_HEAD(self):
         self.answer(False)
@@ -188,7 +305,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_bytes(200, "text/html", b"", True)
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.partition("?")[0] == "/2.0/":
+            # Last.fm takes what changes something as a form.
+            return self.last_fm(sent.decode(), True)
         if self.path.partition("?")[0] != "/api/v2/pins":
             return self.send_error(404)
         # A new code: nobody has signed in with it yet.
@@ -202,6 +322,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             self.wfile.write(data)
+
+    def last_fm(self, form, body):
+        params = {name: values[0] for name, values in urllib.parse.parse_qs(form, keep_blank_values=True).items()}
+        status, answer = lastfm_answer(params, Handler.lastfm, say)
+        self.send_bytes(status, "application/json", json.dumps(answer).encode(), body)
+
+    def last_fm_pages(self, path, body):
+        """Answers as Last.fm would; False for a path that is not Last.fm's."""
+        if path == "/2.0/":
+            self.last_fm(self.path.partition("?")[2], body)
+        elif path == "/api/auth/":
+            asked = urllib.parse.parse_qs(self.path.partition("?")[2])
+            if asked.get("api_key") != [LASTFM_KEY] or asked.get("token") != [LASTFM_TOKEN]:
+                self.send_error(400)
+                return True
+            Handler.lastfm["allowed"] = True
+            say("last.fm sign-in allowed")
+            self.send_bytes(200, "text/html", LASTFM_PAGE, body)
+        elif path in ("/lastfm-demo/away", "/lastfm-demo/back", "/lastfm-demo/expire"):
+            if path.endswith("expire"):
+                Handler.lastfm["session"] = False
+            else:
+                Handler.lastfm["away"] = path.endswith("away")
+            self.send_bytes(200, "application/json", b"{}", body)
+        else:
+            return False
+        return True
 
     def plex_tv(self, path, body):
         """Answers as plex.tv would; False for a path that is not plex.tv's."""
@@ -229,7 +376,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self, body):
         path = self.path.partition("?")[0]
-        if self.plex_tv(path, body):
+        if self.plex_tv(path, body) or self.last_fm_pages(path, body):
             return
         if path.startswith("/library/parts/") or (path.startswith("/Audio/") and path.endswith("/stream")):
             if not self.audio:

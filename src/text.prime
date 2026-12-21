@@ -286,3 +286,43 @@ flag_number([bool] flag) {
   }
   return(0)
 }
+
+// A text kept as a one-item preference list, "" when there is none.
+[String effects(heap_alloc)]
+text_pref_lastfm([i32] which) {
+  if(which == 0) {
+    if(ps_ui_pref_list_count("lastfmKey") == 0) {
+      return(String{})
+    }
+    return(ps_ui_pref_list_get("lastfmKey", 0))
+  }
+  if(which == 1) {
+    if(ps_ui_pref_list_count("lastfmSecret") == 0) {
+      return(String{})
+    }
+    return(ps_ui_pref_list_get("lastfmSecret", 0))
+  }
+  if(which == 2) {
+    if(ps_ui_pref_list_count("lastfmSession") == 0) {
+      return(String{})
+    }
+    return(ps_ui_pref_list_get("lastfmSession", 0))
+  }
+  if(ps_ui_pref_list_count("lastfmUser") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("lastfmUser", 0))
+}
+
+// The Last.fm account Lur is signed in to: the API account's key and secret, the session they got and whose it is.
+[effects(heap_alloc)]
+save_lastfm_prefs([String] key, [String] secret, [String] session, [String] user) {
+  ps_ui_pref_list_clear("lastfmKey")
+  ps_ui_pref_list_add("lastfmKey", key)
+  ps_ui_pref_list_clear("lastfmSecret")
+  ps_ui_pref_list_add("lastfmSecret", secret)
+  ps_ui_pref_list_clear("lastfmSession")
+  ps_ui_pref_list_add("lastfmSession", session)
+  ps_ui_pref_list_clear("lastfmUser")
+  ps_ui_pref_list_add("lastfmUser", user)
+}

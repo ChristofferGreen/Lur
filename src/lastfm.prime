@@ -1,0 +1,274 @@
+// What Last.fm's web service asks of a program that signs its calls: the MD5 of a text, a call's signature, and its
+// parameters as a query or a form body (https://www.last.fm/api/authspec, "Signing Calls").
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+
+// `value` turned left by `count` bits, as a 32-bit number in a u64.
+[u64 effects(none)]
+md5_turn([u64] value, [i32] count) {
+  [u64] left{convert<u64>(count)}
+  [u64] right{convert<u64>(32 - count)}
+  return(((value << left) | (value >> right)) & 0xffffffffu64)
+}
+
+// How far round `step` of MD5 turns its sum.
+[i32 effects(none)]
+md5_shift([i32] step) {
+  [i32] round{step / 16}
+  [i32] at{remainder(step, 4)}
+  if(round == 0) {
+    return(7 + 5 * at)
+  }
+  if(round == 1) {
+    if(at == 0) {
+      return(5)
+    }
+    if(at == 1) {
+      return(9)
+    }
+    if(at == 2) {
+      return(14)
+    }
+    return(20)
+  }
+  if(round == 2) {
+    if(at == 0) {
+      return(4)
+    }
+    if(at == 1) {
+      return(11)
+    }
+    if(at == 2) {
+      return(16)
+    }
+    return(23)
+  }
+  if(at == 0) {
+    return(6)
+  }
+  if(at == 1) {
+    return(10)
+  }
+  if(at == 2) {
+    return(15)
+  }
+  return(21)
+}
+
+// Four bytes of a 32-bit number, the low one first, as hex digits.
+[effects(heap_alloc)]
+md5_hex_word([String mut] out, [u64] word) {
+  [String] digits{stringFrom("0123456789abcdef")}
+  for([i32 mut] i{0}; i < 4; ++i) {
+    [i32] byte{convert<i32>((word >> convert<u64>(8 * i)) & 0xffu64)}
+    out.pushByte(digits.byteAt(byte / 16))
+    out.pushByte(digits.byteAt(remainder(byte, 16)))
+  }
+}
+
+// The table of RFC 1321: the whole part of 2^32 times the sine of 1 to 64 (written out, because the sine the
+// language computes is not exact to the last bit).
+[vector<u64> effects(heap_alloc)]
+md5_sines() {
+  [vector<u64> mut] t{vector<u64>()}
+  t.push(0xd76aa478u64)
+  t.push(0xe8c7b756u64)
+  t.push(0x242070dbu64)
+  t.push(0xc1bdceeeu64)
+  t.push(0xf57c0fafu64)
+  t.push(0x4787c62au64)
+  t.push(0xa8304613u64)
+  t.push(0xfd469501u64)
+  t.push(0x698098d8u64)
+  t.push(0x8b44f7afu64)
+  t.push(0xffff5bb1u64)
+  t.push(0x895cd7beu64)
+  t.push(0x6b901122u64)
+  t.push(0xfd987193u64)
+  t.push(0xa679438eu64)
+  t.push(0x49b40821u64)
+  t.push(0xf61e2562u64)
+  t.push(0xc040b340u64)
+  t.push(0x265e5a51u64)
+  t.push(0xe9b6c7aau64)
+  t.push(0xd62f105du64)
+  t.push(0x02441453u64)
+  t.push(0xd8a1e681u64)
+  t.push(0xe7d3fbc8u64)
+  t.push(0x21e1cde6u64)
+  t.push(0xc33707d6u64)
+  t.push(0xf4d50d87u64)
+  t.push(0x455a14edu64)
+  t.push(0xa9e3e905u64)
+  t.push(0xfcefa3f8u64)
+  t.push(0x676f02d9u64)
+  t.push(0x8d2a4c8au64)
+  t.push(0xfffa3942u64)
+  t.push(0x8771f681u64)
+  t.push(0x6d9d6122u64)
+  t.push(0xfde5380cu64)
+  t.push(0xa4beea44u64)
+  t.push(0x4bdecfa9u64)
+  t.push(0xf6bb4b60u64)
+  t.push(0xbebfbc70u64)
+  t.push(0x289b7ec6u64)
+  t.push(0xeaa127fau64)
+  t.push(0xd4ef3085u64)
+  t.push(0x04881d05u64)
+  t.push(0xd9d4d039u64)
+  t.push(0xe6db99e5u64)
+  t.push(0x1fa27cf8u64)
+  t.push(0xc4ac5665u64)
+  t.push(0xf4292244u64)
+  t.push(0x432aff97u64)
+  t.push(0xab9423a7u64)
+  t.push(0xfc93a039u64)
+  t.push(0x655b59c3u64)
+  t.push(0x8f0ccc92u64)
+  t.push(0xffeff47du64)
+  t.push(0x85845dd1u64)
+  t.push(0x6fa87e4fu64)
+  t.push(0xfe2ce6e0u64)
+  t.push(0xa3014314u64)
+  t.push(0x4e0811a1u64)
+  t.push(0xf7537e82u64)
+  t.push(0xbd3af235u64)
+  t.push(0x2ad7d2bbu64)
+  t.push(0xeb86d391u64)
+  return(t)
+}
+
+// The MD5 of the bytes of `text` as 32 hex digits (RFC 1321). Last.fm signs calls with it; it protects nothing else.
+[String effects(heap_alloc)]
+md5_hex([StringView] text) {
+  // The message, a 1 bit, zeros up to 8 bytes short of a block, and the length in bits.
+  [vector<u64> mut] bytes{vector<u64>()}
+  for([i32 mut] i{0}; i < text.count(); ++i) {
+    bytes.push(convert<u64>(convert<i32>(text.byteAt(i))))
+  }
+  bytes.push(0x80u64)
+  while(remainder(bytes.count(), 64) != 56) {
+    bytes.push(0u64)
+  }
+  [u64] bits{convert<u64>(text.count()) * 8u64}
+  for([i32 mut] i{0}; i < 8; ++i) {
+    bytes.push((bits >> convert<u64>(8 * i)) & 0xffu64)
+  }
+  [vector<u64>] sines{md5_sines()}
+  [u64 mut] a0{0x67452301u64}
+  [u64 mut] b0{0xefcdab89u64}
+  [u64 mut] c0{0x98badcfeu64}
+  [u64 mut] d0{0x10325476u64}
+  [u64] mask{0xffffffffu64}
+  for([i32 mut] block{0}; block < bytes.count() / 64; ++block) {
+    [vector<u64> mut] words{vector<u64>()}
+    for([i32 mut] j{0}; j < 16; ++j) {
+      [i32] at{block * 64 + j * 4}
+      words.push(bytes[at] | (bytes[at + 1] << 8u64) | (bytes[at + 2] << 16u64) | (bytes[at + 3] << 24u64))
+    }
+    [u64 mut] a{a0}
+    [u64 mut] b{b0}
+    [u64 mut] c{c0}
+    [u64 mut] d{d0}
+    for([i32 mut] i{0}; i < 64; ++i) {
+      [u64 mut] f{0u64}
+      [i32 mut] g{0}
+      if(i < 16) {
+        f = (b & c) | ((b ^ mask) & d)
+        g = i
+      } else {
+        if(i < 32) {
+          f = (d & b) | ((d ^ mask) & c)
+          g = remainder(5 * i + 1, 16)
+        } else {
+          if(i < 48) {
+            f = b ^ c ^ d
+            g = remainder(3 * i + 5, 16)
+          } else {
+            f = c ^ (b | (d ^ mask))
+            g = remainder(7 * i, 16)
+          }
+        }
+      }
+      f = (f + a + sines[i] + words[g]) & mask
+      a = d
+      d = c
+      c = b
+      b = (b + md5_turn(f, md5_shift(i))) & mask
+    }
+    a0 = (a0 + a) & mask
+    b0 = (b0 + b) & mask
+    c0 = (c0 + c) & mask
+    d0 = (d0 + d) & mask
+  }
+  [mut] out{String{}}
+  md5_hex_word(out, a0)
+  md5_hex_word(out, b0)
+  md5_hex_word(out, c0)
+  md5_hex_word(out, d0)
+  return(out)
+}
+
+// Whether `a` comes before `b` in the order of their bytes (the order Last.fm signs parameters in).
+[bool effects(none)]
+bytes_before([StringView] a, [StringView] b) {
+  [i32 mut] i{0}
+  while(i < a.count() && i < b.count()) {
+    [i32] x{convert<i32>(a.byteAt(i))}
+    [i32] y{convert<i32>(b.byteAt(i))}
+    if(x != y) {
+      return(x < y)
+    }
+    i = i + 1
+  }
+  return(a.count() < b.count())
+}
+
+// The signature of a call with these parameters (`format` and `callback` are never among them): their names and
+// values in the order of the names, then the account's secret, as an MD5.
+[String effects(heap_alloc)]
+lastfm_signature([vector<String>] names, [vector<String>] values, [StringView] secret) {
+  [vector<i32> mut] order{vector<i32>()}
+  for([i32 mut] i{0}; i < names.count(); ++i) {
+    order.push(i)
+  }
+  for([i32 mut] i{1}; i < order.count(); ++i) {
+    [i32 mut] j{i}
+    while(j > 0 && bytes_before(names[order[j]].view(), names[order[j - 1]].view())) {
+      [i32] moved{order[j]}
+      order[j] = order[j - 1]
+      order[j - 1] = moved
+      j = j - 1
+    }
+  }
+  [mut] signed{String{}}
+  for([i32 mut] i{0}; i < order.count(); ++i) {
+    [String] name{names[order[i]]}
+    [String] value{values[order[i]]}
+    signed = signed + name
+    signed = signed + value
+  }
+  [String] last{secret.toOwned()}
+  signed = signed + last
+  return(md5_hex(signed.view()))
+}
+
+// The parameters as `name=value&…`, the values percent-encoded: a query, or the body of a form.
+[String effects(heap_alloc)]
+lastfm_form([vector<String>] names, [vector<String>] values) {
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < names.count(); ++i) {
+    if(i > 0) {
+      out.append("&")
+    }
+    [String] name{names[i]}
+    [String] value{url_encode(values[i].view())}
+    out = out + name
+    out.append("=")
+    out = out + value
+  }
+  return(out)
+}

@@ -13,6 +13,7 @@ import /std/ui/native/*
 import /std/ui/canvas/*
 import<"./model.prime">
 import<"./text.prime">
+import<"./lastfm.prime">
 import<"./draw.prime">
 import<"./ui_types.prime">
 import<"./app.prime">

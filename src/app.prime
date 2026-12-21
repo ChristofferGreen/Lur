@@ -117,6 +117,54 @@ Lur() {
   [vector<i32> mut] plexShelfAsked{vector<i32>()}
   [i32 mut] jellyfinAsked{0}
   [bool mut] plexSorted{true}
+  // How the seek bar looks, chosen in its context menu (a right click on it): the waveform's style (0 bars, 1 blocks,
+  // 2 filled, 3 a line, 4 none), whether it is mirrored about the middle or rises from the bottom, whether the bars
+  // at the handle move with the music, the colour of the played part (0 the album's, 1 green, 2 amber, 3 ice,
+  // 4 white), whether the handle counts down, and whether pointing at the bar shows the time there.
+  [i32 mut] seekStyle{0}
+  [bool mut] seekMirror{true}
+  [bool mut] seekLive{true}
+  [i32 mut] seekColor{0}
+  [bool mut] seekRemaining{false}
+  [bool mut] seekTip{true}
+  [u64 mut] seekMenu{0u64}
+  // Last.fm (see "Last.fm" below): the API account's key and secret, the session a sign-in got and whose it is;
+  // what is typed in the Sources window; the sign-in under way (0 none, 1 asking for a token, 2 waiting for the
+  // user in the browser), whose answers count only while `lastfmRun` is theirs; what went wrong last; the
+  // account's plays (-1 unknown); which sources' plays are sent (1 or 0, by source code).
+  [String mut] lastfmKey{String{}}
+  [String mut] lastfmSecret{String{}}
+  [String mut] lastfmSession{String{}}
+  [String mut] lastfmUser{String{}}
+  [String mut] draftLastfmKey{String{}}
+  [String mut] draftLastfmSecret{String{}}
+  [u64 mut] lastfmKeyField{0u64}
+  [u64 mut] lastfmSecretField{0u64}
+  [i32 mut] lastfmSign{0}
+  [i32 mut] lastfmRun{0}
+  [String mut] lastfmToken{String{}}
+  [bool mut] lastfmPolling{false}
+  [f64 mut] lastfmPollAt{0.0f64}
+  [f64 mut] lastfmUntil{0.0f64}
+  [String mut] lastfmProblem{String{}}
+  [i32 mut] lastfmTotal{-1}
+  [vector<i32> mut] scrobbleFrom{vector<i32>()}
+  [vector<String> mut] lfNames{vector<String>()}
+  [vector<String> mut] lfValues{vector<String>()}
+  // The play that is being timed: its track, when it began (seconds since 1970), the seconds heard so far, and
+  // whether it has been counted. The plays that wait to be sent (lines of scrobbles.tsv), how many of the first
+  // are in the call under way, and when to try again after a call that did not get through (0 for no retry).
+  [String mut] playKey{String{}}
+  [f64 mut] playStarted{0.0f64}
+  [f64 mut] playHeard{0.0f64}
+  [bool mut] playCounted{false}
+  [vector<String> mut] scrobbleQueue{vector<String>()}
+  [i32 mut] scrobbleFlying{0}
+  [f64 mut] scrobbleRetryAt{0.0f64}
+  // How often the user played the track `countKey` (-1 unknown), and whether they love it.
+  [String mut] countKey{String{}}
+  [i32 mut] countPlays{-1}
+  [bool mut] countLoved{false}
   // What the last run left (session.tsv). The track that was current waits here for the library to hold it
   // (`resumeKey`), with how far in it was (`resumeSeconds`, also while the track is shown and not yet opened);
   // `pendingSeek` is where a track that is being opened should start; the scroll positions wait for their lists
@@ -687,6 +735,7 @@ Lur() {
     if(from > 0.0f64) {
       this.audio.seek(from)
     }
+    this.lastfmPlayBegan()
     this.playback = PlaybackState.loading
     this.titleClock = 0.0f64
     this.loadWaveform()
@@ -699,7 +748,8 @@ Lur() {
       this.waveform.free()
     }
     this.waveformReady = false
-    this.wave = fallback_wave(this.library.tracks[this.current].key.view(), wave_bars())
+    // No outline until the track's own is read; a track that cannot be read (a stream) never gets one.
+    this.wave = vector<f64>()
     this.waveform = read_waveform(this.library.tracks[this.current].location, wave_bars())
   }
 
@@ -969,6 +1019,11 @@ Lur() {
                                      this.plexTvHeaders()), 16, stringFromI32(this.plexSignRun))
         }
       }
+    }
+    // Last.fm: the play is timed, and a sign-in asks whether the user is through.
+    this.lastfmTick(step)
+    if(this.lastfmSign != 0) {
+      busy = true
     }
     [bool] animating{playing || (this.vinylOut < 1.0f64 && this.current >= 0) || (this.artShown > 0.0f64 && !overArt) ||
                      this.flash.count() > 0 || this.playback == PlaybackState.loading || busy}
@@ -1328,7 +1383,8 @@ Lur() {
     }
     p.text(x - shift, 55.5f64, 21.0f64, 600, text_bright(), title)
     p.canvas.pop()
-    p.text(x, 76.0f64, 13.0f64, 400, text_normal(), p.fit(subtitle, 13.0f64, 400, column))
+    [f64] plays{this.drawPlays(x + column, 76.0f64)}
+    p.text(x, 76.0f64, 13.0f64, 400, text_normal(), p.fit(subtitle, 13.0f64, 400, column - plays))
     // The facts: two columns of label, dotted leader and value.
     [mut] year{String{}}
     [mut] format{String{}}
@@ -1417,7 +1473,8 @@ Lur() {
   }
 
   // The seek bar: the track's loudness as a waveform (played part in the album colour), and a glass handle with the
-  // time, a playhead, and the live spectrum inside it.
+  // time, a playhead, and the live spectrum inside it. A track whose loudness could not be read (a stream) has no
+  // waveform: only the handle and its live spectrum.
   [mut effects(heap_alloc)]
   drawSeekBar() {
     [Painter] p{this.paint}
@@ -1425,7 +1482,7 @@ Lur() {
     [f64] y{208.0f64}
     [f64] width{526.0f64}
     [f64] height{40.0f64}
-    [u64] accent{this.accent()}
+    [u64] accent{this.seekAccent()}
     [u64] lcd{lcd_of(accent)}
     p.well(x, y, width, height, lcd_black())
     [f64] duration{this.trackDuration()}
@@ -1438,15 +1495,30 @@ Lur() {
     [i32] bars{wave_bars()}
     [f64] inner{width - 8.0f64}
     [f64] barWidth{(inner - convert<f64>(bars - 1)) / convert<f64>(bars)}
-    if(this.wave.count() == bars) {
-      for([i32 mut] i{0}; i < bars; ++i) {
-        [f64] bx{x + 4.0f64 + convert<f64>(i) * (barWidth + 1.0f64)}
-        [f64] center{bx + barWidth / 2.0f64}
-        [mut] barHeight{most(2.0f64, 34.0f64 * this.wave[i])}
-        [u64 mut] color{0x343941ffu64}
+    [f64] pitch{barWidth + 1.0f64}
+    [f64] middle{y + height / 2.0f64}
+    [f64] floor{y + height - 3.0f64}
+    [i32] style{this.seekStyle}
+    // The track's own loudness, if it could be read and the style shows it.
+    [bool] outlined{this.wave.count() == bars && style != 4}
+    [u64 mut] quiet{0x343941ffu64}
+    if(style == 3) {
+      quiet = 0x565c68ffu64
+    }
+    // How tall each bar is and its colour; a bar of no height is not drawn.
+    [vector<f64> mut] tall{vector<f64>()}
+    [vector<u64> mut] shade{vector<u64>()}
+    for([i32 mut] i{0}; i < bars; ++i) {
+      [f64] center{x + 4.0f64 + convert<f64>(i) * pitch + barWidth / 2.0f64}
+      [mut] barHeight{0.0f64}
+      [u64 mut] color{quiet}
+      if(outlined) {
+        barHeight = most(2.0f64, 34.0f64 * this.wave[i])
         if(convert<f64>(i) / convert<f64>(bars - 1) <= fraction) {
           color = accent
         }
+      }
+      if(this.seekLive && this.current >= 0) {
         // Over the handle the bars come alive as a spectrum, fading out towards its edges.
         [f64] distance{absolute(center - handleCenter)}
         [f64] t{clamp_unit((34.0f64 - distance) / 18.0f64)}
@@ -1455,10 +1527,73 @@ Lur() {
           [f64] j{clamp_unit((center - handleX) / 72.0f64)}
           [i32] band{least_i32(13, convert<i32>(j * 14.0f64))}
           [f64] live{4.0f64 + 30.0f64 * (1.0f64 - 0.55f64 * j) * this.level(band, 14)}
-          barHeight = least(34.0f64, most(2.0f64, barHeight + (live - barHeight) * weight))
-          color = mix_color(color, lcd, weight)
+          if(outlined) {
+            barHeight = least(34.0f64, most(2.0f64, barHeight + (live - barHeight) * weight))
+            color = mix_color(color, lcd, weight)
+          } else {
+            // Nothing to grow from: the spectrum alone, fading out with its colour.
+            barHeight = least(34.0f64, live)
+            color = with_alpha(lcd, weight)
+          }
         }
-        p.rect(bx, y + height / 2.0f64 - barHeight / 2.0f64, barWidth, barHeight, color)
+      }
+      tall.push(barHeight)
+      shade.push(color)
+    }
+    for([i32 mut] i{0}; i < bars; ++i) {
+      [f64] bx{x + 4.0f64 + convert<f64>(i) * pitch}
+      [f64] h{tall[i]}
+      [f64 mut] before{h}
+      if(i > 0) {
+        before = tall[i - 1]
+      }
+      [f64 mut] after{h}
+      if(i < bars - 1) {
+        after = tall[i + 1]
+      }
+      if(style == 2) {
+        // Filled: no gaps (the halves overlap a little, so no seam shows), and each bar leans towards its
+        // neighbours, so the outline runs on.
+        [f64] left{0.75f64 * h + 0.25f64 * before}
+        [f64] right{0.75f64 * h + 0.25f64 * after}
+        if(left > 0.0f64) {
+          p.rect(bx, this.seekTop(left, middle, floor), pitch / 2.0f64 + 0.6f64, left, shade[i])
+        }
+        if(right > 0.0f64) {
+          p.rect(bx + pitch / 2.0f64, this.seekTop(right, middle, floor), pitch / 2.0f64 + 0.6f64, right, shade[i])
+        }
+      } else {
+        if(style == 3) {
+          // A line from bar to bar, along the top and (mirrored) the bottom.
+          if(i > 0 && (h > 0.0f64 || before > 0.0f64)) {
+            [f64] fromX{bx - pitch + barWidth / 2.0f64}
+            [f64] toX{bx + barWidth / 2.0f64}
+            [f64] fromY{this.seekTop(before, middle, floor)}
+            [f64] toY{this.seekTop(h, middle, floor)}
+            p.canvas.line(fromX, fromY, toX, toY, 1.5f64, shade[i])
+            if(this.seekMirror) {
+              p.canvas.line(fromX, fromY + before, toX, toY + h, 1.5f64, shade[i])
+            }
+          }
+        } else {
+          if(h > 0.0f64) {
+            p.rect(bx, this.seekTop(h, middle, floor), barWidth, h, shade[i])
+          }
+        }
+      }
+    }
+    if(style == 1) {
+      // Blocks: the bars cut into segments, by lines of the well's own black.
+      for([i32 mut] k{0}; k < 9; ++k) {
+        if(this.seekMirror) {
+          if(k < 4) {
+            [f64] off{1.5f64 + 4.0f64 * convert<f64>(k)}
+            p.rect(x + 4.0f64, middle + off, inner, 1.0f64, lcd_black())
+            p.rect(x + 4.0f64, middle - off - 1.0f64, inner, 1.0f64, lcd_black())
+          }
+        } else {
+          p.rect(x + 4.0f64, floor - 4.0f64 * convert<f64>(k + 1), inner, 1.0f64, lcd_black())
+        }
       }
     }
     if(this.current >= 0) {
@@ -1466,7 +1601,10 @@ Lur() {
       p.canvas.gradient(handleX, y + 1.0f64, 72.0f64, height - 2.0f64, 0.0f64, 0x6c707d80u64, 0x3a3d4680u64, true)
       p.bevel(handleX, y + 1.0f64, 72.0f64, height - 2.0f64, 0x9a9eaab3u64, 0x15161ab3u64)
       p.rect(handleX + 72.0f64 * fraction - 0.5f64, y + 1.0f64, 1.0f64, height - 2.0f64, 0xf4f6f8e6u64)
-      [String] elapsed{clock_text(this.elapsed())}
+      [mut] elapsed{clock_text(this.elapsed())}
+      if(this.seekRemaining && duration > 0.0f64) {
+        elapsed = stringFrom("-") + clock_text(most(0.0f64, duration - this.elapsed()))
+      }
       [f64] elapsedWidth{p.spacedWidth(12.5f64, 600, elapsed, 1.0f64)}
       p.spaced(handleCenter - elapsedWidth / 2.0f64, y + 25.0f64, 12.5f64, 600, 0x000000ccu64, elapsed, 1.0f64)
       p.spaced(handleCenter - elapsedWidth / 2.0f64, y + 24.0f64, 12.5f64, 600, 0xf4f6f8ffu64, elapsed, 1.0f64)
@@ -1477,9 +1615,133 @@ Lur() {
     this.addHit(x, y, width, height, HitKind.seek, 0, 0)
   }
 
+  // Where a part of the waveform that is `tall` starts: about the middle when mirrored, else up from the floor.
+  [f64 effects(none)]
+  seekTop([f64] tall, [f64] middle, [f64] floor) {
+    if(this.seekMirror) {
+      return(middle - tall / 2.0f64)
+    }
+    return(floor - tall)
+  }
+
+  // The colour of the played part of the seek bar and of its handle's glow.
+  [u64 effects(heap_alloc)]
+  seekAccent() {
+    if(this.seekColor == 1) {
+      return(0x7ed957ffu64)
+    }
+    if(this.seekColor == 2) {
+      return(0xffb347ffu64)
+    }
+    if(this.seekColor == 3) {
+      return(0x6fd3ffffu64)
+    }
+    if(this.seekColor == 4) {
+      return(0xe6e9eeffu64)
+    }
+    return(this.accent())
+  }
+
+  // The seek bar's context menu, the system's (it would not fit in the player's window): made when first asked
+  // for, its check marks set each time. Its items are the commands 41 to 58 of `runCommand`.
+  [mut effects(heap_alloc)]
+  openSeekMenu([f64] x, [f64] y) {
+    if(this.seekMenu == 0u64) {
+      [u64] menu{ps_ui_menu_create("Seek Bar")}
+      ps_ui_menu_add_item(menu, "Waveform", "", 40)
+      ps_ui_menu_set_enabled(menu, 40, false)
+      ps_ui_menu_add_item(menu, "Bars", "", 41)
+      ps_ui_menu_add_item(menu, "Blocks", "", 42)
+      ps_ui_menu_add_item(menu, "Filled", "", 43)
+      ps_ui_menu_add_item(menu, "Line", "", 44)
+      ps_ui_menu_add_item(menu, "None", "", 45)
+      ps_ui_menu_add_separator(menu)
+      ps_ui_menu_add_item(menu, "Mirrored", "", 46)
+      ps_ui_menu_add_item(menu, "Live Spectrum at the Handle", "", 47)
+      ps_ui_menu_add_separator(menu)
+      ps_ui_menu_add_item(menu, "Colour", "", 49)
+      ps_ui_menu_set_enabled(menu, 49, false)
+      ps_ui_menu_add_item(menu, "Album Art", "", 50)
+      ps_ui_menu_add_item(menu, "Green", "", 51)
+      ps_ui_menu_add_item(menu, "Amber", "", 52)
+      ps_ui_menu_add_item(menu, "Ice", "", 53)
+      ps_ui_menu_add_item(menu, "White", "", 54)
+      ps_ui_menu_add_separator(menu)
+      ps_ui_menu_add_item(menu, "Time Elapsed", "", 55)
+      ps_ui_menu_add_item(menu, "Time Remaining", "", 56)
+      ps_ui_menu_add_item(menu, "Time Under the Pointer", "", 57)
+      ps_ui_menu_add_separator(menu)
+      ps_ui_menu_add_item(menu, "Reset to Defaults", "", 58)
+      this.seekMenu = menu
+    }
+    for([i32 mut] i{0}; i < 5; ++i) {
+      ps_ui_menu_set_checked(this.seekMenu, 41 + i, this.seekStyle == i)
+      ps_ui_menu_set_checked(this.seekMenu, 50 + i, this.seekColor == i)
+    }
+    ps_ui_menu_set_checked(this.seekMenu, 46, this.seekMirror)
+    ps_ui_menu_set_checked(this.seekMenu, 47, this.seekLive)
+    ps_ui_menu_set_checked(this.seekMenu, 55, !this.seekRemaining)
+    ps_ui_menu_set_checked(this.seekMenu, 56, this.seekRemaining)
+    ps_ui_menu_set_checked(this.seekMenu, 57, this.seekTip)
+    this.paint.canvas.popupMenu(this.seekMenu, x, y)
+  }
+
+  // A choice from the seek bar's menu.
+  [mut effects(heap_alloc)]
+  seekMenuCommand([i32] command) {
+    if(command >= 41 && command <= 45) {
+      this.seekStyle = command - 41
+    }
+    if(command == 46) {
+      this.seekMirror = !this.seekMirror
+    }
+    if(command == 47) {
+      this.seekLive = !this.seekLive
+    }
+    if(command >= 50 && command <= 54) {
+      this.seekColor = command - 50
+    }
+    if(command == 55) {
+      this.seekRemaining = false
+    }
+    if(command == 56) {
+      this.seekRemaining = true
+    }
+    if(command == 57) {
+      this.seekTip = !this.seekTip
+    }
+    if(command == 58) {
+      this.seekStyle = 0
+      this.seekMirror = true
+      this.seekLive = true
+      this.seekColor = 0
+      this.seekRemaining = false
+      this.seekTip = true
+    }
+    this.dirty = true
+  }
+
+  // A right click (or a Control-click): the context menu of what is under it. Only the seek bar has one.
+  [mut effects(heap_alloc)]
+  contextDown([f64] x, [f64] y) {
+    this.pointerX = x
+    this.pointerY = y
+    this.pressed = HitKind.none
+    [i32] at{this.hitAt(x, y)}
+    if(at < 0) {
+      return()
+    }
+    if(this.hits[at].kind == HitKind.seek) {
+      this.openSeekMenu(x, y)
+    }
+  }
+
   // While the pointer is over the seek bar, the time it points at, in a box above it (drawn last, over the rest).
   [effects(heap_alloc)]
   drawSeekTip() {
+    if(!this.seekTip) {
+      return()
+    }
     if(this.current < 0 || !(this.seeking || this.hovered(12.0f64, 208.0f64, 526.0f64, 40.0f64))) {
       return()
     }
@@ -3200,6 +3462,9 @@ Lur() {
       if(released == HitKind.next) {
         this.nextPressed()
       }
+      if(released == HitKind.love) {
+        this.toggleLove()
+      }
       if(released == HitKind.rating && this.current >= 0) {
         [mut] halves{this.ratingUnder(x)}
         if(halves == this.ratingOf(this.current)) {
@@ -3803,6 +4068,7 @@ Lur() {
         this.current = found
         this.resumeKey = String{}
         this.loadWaveform()
+        this.lastfmAskCount()
         this.ensureTimer()
       }
     }
@@ -3873,6 +4139,10 @@ Lur() {
     [bool] ok{status >= 200 && status < 300}
     if(kind == 30) {
       this.ratingAnswer(key, ok)
+      return()
+    }
+    if(kind >= 31 && kind <= 37) {
+      this.lastfmAnswer(kind, key, status, body)
       return()
     }
     if(kind == 3) {
@@ -3959,6 +4229,8 @@ Lur() {
       this.settingsPaint.canvas.setDesign(settings_width(), high, high, high, this.settingsScale, this.settingsScale)
       this.placeField(3)
       this.placeField(4)
+      this.placeField(5)
+      this.placeField(6)
     }
   }
 
@@ -4922,6 +5194,15 @@ Lur() {
     ps_ui_pref_set_int("sourcesHeight", convert<i32>(this.navHeight))
     ps_ui_pref_set_bool("sourcesCollapsed", this.sourcesCollapsed)
     ps_ui_pref_set_int("visualiser", this.vizMode)
+    ps_ui_pref_set_int("seekStyle", this.seekStyle)
+    ps_ui_pref_set_int("seekColor", this.seekColor)
+    ps_ui_pref_set_bool("seekMirror", this.seekMirror)
+    ps_ui_pref_set_bool("seekLive", this.seekLive)
+    ps_ui_pref_set_bool("seekRemaining", this.seekRemaining)
+    ps_ui_pref_set_bool("seekTip", this.seekTip)
+    ps_ui_pref_set_bool("scrobbleLocal", this.scrobbles(0))
+    ps_ui_pref_set_bool("scrobblePlex", this.scrobbles(1))
+    ps_ui_pref_set_bool("scrobbleJellyfin", this.scrobbles(2))
     ps_ui_pref_set_bool("sourceLocal", this.sources[0].on)
     ps_ui_pref_set_bool("sourcePlex", this.sources[1].on)
     ps_ui_pref_set_bool("sourceJellyfin", this.sources[2].on)
@@ -5114,6 +5395,20 @@ Lur() {
     this.navHeight = convert<f64>(ps_ui_pref_get_int("sourcesHeight", 230))
     this.sourcesCollapsed = ps_ui_pref_get_bool("sourcesCollapsed", false)
     this.vizMode = remainder(ps_ui_pref_get_int("visualiser", 0), 5)
+    this.seekStyle = most_i32(0, least_i32(4, ps_ui_pref_get_int("seekStyle", 0)))
+    this.seekColor = most_i32(0, least_i32(4, ps_ui_pref_get_int("seekColor", 0)))
+    this.seekMirror = ps_ui_pref_get_bool("seekMirror", true)
+    this.seekLive = ps_ui_pref_get_bool("seekLive", true)
+    this.seekRemaining = ps_ui_pref_get_bool("seekRemaining", false)
+    this.seekTip = ps_ui_pref_get_bool("seekTip", true)
+    this.scrobbleFrom = vector<i32>()
+    this.scrobbleFrom.push(flag_number(ps_ui_pref_get_bool("scrobbleLocal", true)))
+    this.scrobbleFrom.push(flag_number(ps_ui_pref_get_bool("scrobblePlex", true)))
+    this.scrobbleFrom.push(flag_number(ps_ui_pref_get_bool("scrobbleJellyfin", true)))
+    this.lastfmKey = text_pref_lastfm(0)
+    this.lastfmSecret = text_pref_lastfm(1)
+    this.lastfmSession = text_pref_lastfm(2)
+    this.lastfmUser = text_pref_lastfm(3)
     this.sources[0].on = ps_ui_pref_get_bool("sourceLocal", true)
     this.sources[1].on = ps_ui_pref_get_bool("sourcePlex", false)
     this.sources[2].on = ps_ui_pref_get_bool("sourceJellyfin", false)
@@ -5161,6 +5456,14 @@ Lur() {
     this.loadPlaylists()
     this.loadRatings()
     this.loadSession()
+    this.loadScrobbles()
+    this.lastfmAskTotal()
+    this.flushScrobbles()
+    if(this.tracing) {
+      // The MD5 that signs calls to Last.fm, checked against RFC 1321's own example.
+      [String] sample{stringFrom("abc")}
+      this.note(stringFrom("md5 of abc: ") + md5_hex(sample.view()))
+    }
     this.audio.setVolume(this.volume)
     if(this.playlists.count() == 0) {
       [mut] first{Playlist{}}
@@ -5221,7 +5524,12 @@ Lur() {
       if(inSettings) {
         this.settingsDown(event.x, event.y)
       } else {
-        this.mouseDown(event.x, event.y, event.clicks, event.modifiers)
+        // The secondary button, or the primary one with Control held, asks for a context menu.
+        if(event.button == 1 || (event.button == 0 && (event.modifiers & 2) != 0)) {
+          this.contextDown(event.x, event.y)
+        } else {
+          this.mouseDown(event.x, event.y, event.clicks, event.modifiers)
+        }
       }
     }
     if(kind == UiEventKind.pointerMove) {
@@ -5380,6 +5688,552 @@ Lur() {
     if(command == 15) {
       this.closeSettings()
     }
+    if(command >= 41 && command <= 58) {
+      this.seekMenuCommand(command)
+    }
+  }
+
+  // --- Last.fm ---------------------------------------------------------------------------------------------------
+  //
+  // Lur signs in to Last.fm as a desktop program does (https://www.last.fm/api/desktopauth): with the key and secret
+  // of an API account the user made, it asks for a token, opens Last.fm's own page for the user to allow it (the
+  // password is typed there), and asks for the session the token became. With the session it tells Last.fm what is
+  // playing, sends each play once it counts as one (a track over 30 seconds, heard for half its length or four
+  // minutes), and marks a track loved; without signing anything it asks how often the user played the track.
+  // A play that could not be sent waits in scrobbles.tsv. A source's plays are sent only while its box is ticked.
+
+  // Where Last.fm is asked. A test names a stand-in on this machine by its port (the preference lastfmLocalPort).
+  [String effects(heap_alloc)]
+  lastfmRoot() {
+    [i32] port{ps_ui_pref_get_int("lastfmLocalPort", 0)}
+    if(port > 0) {
+      return(stringFrom("http://127.0.0.1:") + stringFromI32(port) + stringFrom("/2.0/"))
+    }
+    return(stringFrom("https://ws.audioscrobbler.com/2.0/"))
+  }
+
+  // The page where the user allows Lur to use the account.
+  [String effects(heap_alloc)]
+  lastfmAuthPage() {
+    [i32] port{ps_ui_pref_get_int("lastfmLocalPort", 0)}
+    [mut] page{stringFrom("https://www.last.fm/api/auth/")}
+    if(port > 0) {
+      page = stringFrom("http://127.0.0.1:") + stringFromI32(port) + stringFrom("/api/auth/")
+    }
+    [String] key{url_encode(this.lastfmKey.view())}
+    [String] token{url_encode(this.lastfmToken.view())}
+    page.append("?api_key=")
+    page = page + key
+    page.append("&token=")
+    page = page + token
+    return(page)
+  }
+
+  [bool effects(none)]
+  lastfmSignedIn() {
+    return(this.lastfmSession.count() > 0 && this.lastfmUser.count() > 0 && this.lastfmKey.count() > 0)
+  }
+
+  // A call to Last.fm is put together a parameter at a time, then sent.
+  [mut effects(heap_alloc)]
+  lfBegin([String copy] method) {
+    this.lfNames = vector<String>()
+    this.lfValues = vector<String>()
+    this.lfParam(stringFrom("method"), method)
+  }
+
+  [mut effects(heap_alloc)]
+  lfParam([String copy] name, [String copy] value) {
+    this.lfNames.push(name)
+    this.lfValues.push(value)
+  }
+
+  // Sends the call: signed with the account's secret when it must be, as a form when it writes. Returns the request.
+  [mut effects(heap_alloc)]
+  lfSend([bool] signed, [bool] post) {
+    this.lfParam(stringFrom("api_key"), this.lastfmKey)
+    if(signed) {
+      [String] signature{lastfm_signature(this.lfNames, this.lfValues, this.lastfmSecret.view())}
+      this.lfParam(stringFrom("api_sig"), signature)
+    }
+    this.lfParam(stringFrom("format"), stringFrom("json"))
+    [String] form{lastfm_form(this.lfNames, this.lfValues)}
+    // Last.fm asks every program to say who it is.
+    [mut] headers{stringFrom("Accept: application/json\nUser-Agent: Lur/1.0 (music player for macOS)")}
+    http_set_timeout(15.0f64)
+    [u64 mut] request{0u64}
+    if(post) {
+      headers.append("\nContent-Type: application/x-www-form-urlencoded")
+      request = http_post(this.lastfmRoot(), headers, form)
+    } else {
+      [String] root{this.lastfmRoot()}
+      request = http_get(root + stringFrom("?") + form, headers)
+    }
+    http_set_timeout(30.0f64)
+    return(request)
+  }
+
+  // Starts signing in with the key and secret that are typed.
+  [mut effects(heap_alloc)]
+  lastfmSignIn() {
+    [String] key{this.draftLastfmKey.view().trim().toOwned()}
+    [String] secret{this.draftLastfmSecret.view().trim().toOwned()}
+    if(key.count() == 0 || secret.count() == 0) {
+      return()
+    }
+    this.lastfmKey = key
+    this.lastfmSecret = secret
+    this.lastfmSession = String{}
+    this.lastfmUser = String{}
+    this.lastfmTotal = -1
+    this.lastfmProblem = String{}
+    save_lastfm_prefs(this.lastfmKey, this.lastfmSecret, this.lastfmSession, this.lastfmUser)
+    this.lastfmRun = this.lastfmRun + 1
+    this.lastfmPolling = false
+    this.lastfmSign = 1
+    this.lfBegin(stringFrom("auth.getToken"))
+    this.trackRequest(this.lfSend(true, false), 31, stringFromI32(this.lastfmRun))
+    this.ensureTimer()
+  }
+
+  [mut effects(heap_alloc)]
+  lastfmSignCancel() {
+    this.lastfmRun = this.lastfmRun + 1
+    this.lastfmPolling = false
+    this.lastfmSign = 0
+  }
+
+  [mut effects(heap_alloc)]
+  lastfmSignFailed([String copy] problem) {
+    this.lastfmSignCancel()
+    this.lastfmProblem = problem
+  }
+
+  // Signs out: the session is forgotten here (the user takes Lur's permission back on Last.fm's own pages). The
+  // key and secret stay, and so do the plays that wait.
+  [mut effects(heap_alloc)]
+  lastfmSignOut() {
+    this.lastfmSignCancel()
+    this.lastfmSession = String{}
+    this.lastfmUser = String{}
+    this.lastfmTotal = -1
+    this.lastfmProblem = String{}
+    this.countKey = String{}
+    this.countPlays = -1
+    this.playKey = String{}
+    save_lastfm_prefs(this.lastfmKey, this.lastfmSecret, this.lastfmSession, this.lastfmUser)
+    this.placeLastfmFields()
+  }
+
+  // What Last.fm's answer says went wrong, in words; "" for an error that is not the user's to mend.
+  [String effects(heap_alloc)]
+  lastfmProblemOf([i32] status, [i32] error) {
+    if(error == 10) {
+      return(stringFrom("Last.fm doesn’t know this API key."))
+    }
+    if(error == 13) {
+      return(stringFrom("The shared secret doesn’t belong to this API key."))
+    }
+    if(error == 26) {
+      return(stringFrom("Last.fm has suspended this API key."))
+    }
+    if(error == 29) {
+      return(stringFrom("Last.fm is asked too often just now. Try again in a while."))
+    }
+    if(error == 11 || error == 16) {
+      return(stringFrom("Last.fm is away for the moment. Try again in a while."))
+    }
+    if(status == 0) {
+      return(stringFrom("Can’t reach Last.fm. Check your internet connection."))
+    }
+    return(stringFrom("Last.fm replied with HTTP ") + stringFromI32(status) + stringFrom("."))
+  }
+
+  // Asks how many plays the account has, for the card in the Sources window.
+  [mut effects(heap_alloc)]
+  lastfmAskTotal() {
+    if(!this.lastfmSignedIn()) {
+      return()
+    }
+    this.lfBegin(stringFrom("user.getInfo"))
+    this.lfParam(stringFrom("user"), this.lastfmUser)
+    this.trackRequest(this.lfSend(false, false), 33, stringFromI32(this.lastfmRun))
+  }
+
+  // Asks how often the user played the track that is current, and whether they love it.
+  [mut effects(heap_alloc)]
+  lastfmAskCount() {
+    if(!this.lastfmSignedIn() || this.current < 0) {
+      return()
+    }
+    [Track] track{this.library.tracks[this.current]}
+    if(!track.key.view().equals(this.countKey.view())) {
+      this.countKey = track.key
+      this.countPlays = -1
+      this.countLoved = false
+    }
+    if(track.artist.count() == 0 || track.title.count() == 0) {
+      return()
+    }
+    this.lfBegin(stringFrom("track.getInfo"))
+    this.lfParam(stringFrom("artist"), track.artist)
+    this.lfParam(stringFrom("track"), track.title)
+    this.lfParam(stringFrom("username"), this.lastfmUser)
+    this.lfParam(stringFrom("autocorrect"), stringFrom("1"))
+    this.trackRequest(this.lfSend(false, false), 34, track.key)
+  }
+
+  // Whether the plays of source `s` go to Last.fm.
+  [bool effects(none)]
+  scrobbles([i32] s) {
+    return(s >= 0 && s < this.scrobbleFrom.count() && this.scrobbleFrom[s] == 1)
+  }
+
+  // A track began: Last.fm is told what is playing, and the play starts to be timed.
+  [mut effects(heap_alloc)]
+  lastfmPlayBegan() {
+    this.playKey = String{}
+    this.lastfmAskCount()
+    if(!this.lastfmSignedIn() || this.current < 0) {
+      return()
+    }
+    [Track] track{this.library.tracks[this.current]}
+    // Only a track that says who and what it is: a name is never guessed from a file's.
+    if(!this.scrobbles(source_code(track.source)) || track.artist.count() == 0 || track.title.count() == 0) {
+      return()
+    }
+    this.playKey = track.key
+    this.playStarted = unix_time()
+    this.playHeard = 0.0f64
+    this.playCounted = false
+    this.lfBegin(stringFrom("track.updateNowPlaying"))
+    this.lfParam(stringFrom("artist"), track.artist)
+    this.lfParam(stringFrom("track"), track.title)
+    if(track.album.count() > 0) {
+      this.lfParam(stringFrom("album"), track.album)
+    }
+    [f64] length{this.trackDuration()}
+    if(length >= 1.0f64) {
+      this.lfParam(stringFrom("duration"), stringFromI32(convert<i32>(length)))
+    }
+    this.lfParam(stringFrom("sk"), this.lastfmSession)
+    this.trackRequest(this.lfSend(true, true), 35, String{})
+    this.flushScrobbles()
+  }
+
+  // Each tick: the play that is timed grows while the track plays, and becomes a play to send once it counts; the
+  // sign-in asks whether the user has allowed it yet; plays that wait are tried again a minute after a call that
+  // did not get through (while something plays; otherwise with the next track or the next launch).
+  [mut effects(heap_alloc)]
+  lastfmTick([f64] step) {
+    [f64] now{clock_ms()}
+    if(this.lastfmSign == 2 && !this.lastfmPolling && now >= this.lastfmPollAt) {
+      if(now > this.lastfmUntil) {
+        this.lastfmSignFailed(stringFrom("The sign-in ran out. Try again."))
+      } else {
+        this.lastfmPolling = true
+        this.lfBegin(stringFrom("auth.getSession"))
+        this.lfParam(stringFrom("token"), this.lastfmToken)
+        this.trackRequest(this.lfSend(true, false), 32, stringFromI32(this.lastfmRun))
+      }
+    }
+    if(this.playKey.count() > 0 && this.current >= 0 && this.playback == PlaybackState.playing) {
+      [Track] track{this.library.tracks[this.current]}
+      if(track.key.view().equals(this.playKey.view())) {
+        this.playHeard = this.playHeard + step
+        [f64] length{this.trackDuration()}
+        if(!this.playCounted && length > 30.0f64 && this.playHeard >= least(length / 2.0f64, 240.0f64)) {
+          this.playCounted = true
+          [mut] line{stringFromI32(convert<i32>(this.playStarted))}
+          line.append("\t")
+          line = line + stringFromI32(convert<i32>(length))
+          line.append("\t")
+          line = line + stringFromI32(track.number)
+          line.append("\t")
+          line = line + one_line(track.artist.view())
+          line.append("\t")
+          line = line + one_line(track.title.view())
+          line.append("\t")
+          line = line + one_line(track.album.view())
+          line.append("\t")
+          if(!track.albumArtist.view().equals(track.artist.view())) {
+            line = line + one_line(track.albumArtist.view())
+          }
+          this.scrobbleQueue.push(line)
+          this.saveScrobbles()
+          if(this.countPlays >= 0 && this.countKey.view().equals(this.playKey.view())) {
+            this.countPlays = this.countPlays + 1
+          }
+          if(this.lastfmTotal >= 0) {
+            this.lastfmTotal = this.lastfmTotal + 1
+          }
+          this.flushScrobbles()
+        }
+      }
+    }
+    if(this.scrobbleQueue.count() > 0 && this.scrobbleFlying == 0 && this.scrobbleRetryAt > 0.0f64 &&
+       now >= this.scrobbleRetryAt) {
+      this.flushScrobbles()
+    }
+  }
+
+  [String effects(heap_alloc)]
+  scrobblesPath() {
+    return(own(this.dataFolder) + stringFrom("/scrobbles.tsv"))
+  }
+
+  // scrobbles.tsv: a play that waits to be sent a line, tabs between when it started (seconds since 1970), the
+  // track's length in seconds, its number, artist, title, album and album artist (when not the artist).
+  [effects(heap_alloc)]
+  saveScrobbles() {
+    [mut] out{String{}}
+    for([i32 mut] i{0}; i < this.scrobbleQueue.count(); ++i) {
+      [String] line{this.scrobbleQueue[i]}
+      out = out + line
+      out.append("\n")
+    }
+    ps_ui_write_text(this.scrobblesPath(), out)
+  }
+
+  [mut effects(heap_alloc)]
+  loadScrobbles() {
+    [String] text{ps_ui_read_text(this.scrobblesPath())}
+    [StringView] view{text.view()}
+    [i32] lines{view.lineCount()}
+    for([i32 mut] n{0}; n < lines; ++n) {
+      [StringView] line{view.lineAt(n)}
+      if(tab_number(line, 0) > 0 && line.splitPart(stringFrom("\t").view(), 3).count() > 0) {
+        this.scrobbleQueue.push(line.toOwned())
+      }
+    }
+  }
+
+  // Sends the plays that wait, up to 50 in a call (Last.fm's limit), one call at a time.
+  [mut effects(heap_alloc)]
+  flushScrobbles() {
+    if(this.scrobbleFlying > 0 || this.scrobbleQueue.count() == 0 || !this.lastfmSignedIn()) {
+      return()
+    }
+    [i32] count{least_i32(50, this.scrobbleQueue.count())}
+    this.lfBegin(stringFrom("track.scrobble"))
+    for([i32 mut] i{0}; i < count; ++i) {
+      [String] line{this.scrobbleQueue[i]}
+      [StringView] view{line.view()}
+      [mut] at{stringFrom("[")}
+      at = at + stringFromI32(i)
+      at.append("]")
+      this.lfParam(stringFrom("timestamp") + at, stringFromI32(tab_number(view, 0)))
+      if(tab_number(view, 1) > 0) {
+        this.lfParam(stringFrom("duration") + at, stringFromI32(tab_number(view, 1)))
+      }
+      if(tab_number(view, 2) > 0) {
+        this.lfParam(stringFrom("trackNumber") + at, stringFromI32(tab_number(view, 2)))
+      }
+      this.lfParam(stringFrom("artist") + at, view.splitPart(stringFrom("\t").view(), 3).toOwned())
+      this.lfParam(stringFrom("track") + at, view.splitPart(stringFrom("\t").view(), 4).toOwned())
+      [String] album{view.splitPart(stringFrom("\t").view(), 5).toOwned()}
+      if(album.count() > 0) {
+        this.lfParam(stringFrom("album") + at, album)
+      }
+      [String] albumArtist{view.splitPart(stringFrom("\t").view(), 6).toOwned()}
+      if(albumArtist.count() > 0) {
+        this.lfParam(stringFrom("albumArtist") + at, albumArtist)
+      }
+    }
+    this.lfParam(stringFrom("sk"), this.lastfmSession)
+    this.scrobbleFlying = count
+    this.scrobbleRetryAt = 0.0f64
+    this.trackRequest(this.lfSend(true, true), 36, stringFromI32(count))
+  }
+
+  // Loves the current track on Last.fm, or takes the love back.
+  [mut effects(heap_alloc)]
+  toggleLove() {
+    if(!this.lastfmSignedIn() || this.current < 0) {
+      return()
+    }
+    [Track] track{this.library.tracks[this.current]}
+    if(!track.key.view().equals(this.countKey.view()) || track.artist.count() == 0 || track.title.count() == 0) {
+      return()
+    }
+    this.countLoved = !this.countLoved
+    if(this.countLoved) {
+      this.lfBegin(stringFrom("track.love"))
+    } else {
+      this.lfBegin(stringFrom("track.unlove"))
+    }
+    this.lfParam(stringFrom("artist"), track.artist)
+    this.lfParam(stringFrom("track"), track.title)
+    this.lfParam(stringFrom("sk"), this.lastfmSession)
+    [mut] key{track.key}
+    if(this.countLoved) {
+      key.append("\t1")
+    } else {
+      key.append("\t0")
+    }
+    this.trackRequest(this.lfSend(true, true), 37, key)
+  }
+
+  // An answer from Last.fm. Its body says how it went whatever the HTTP status: an `error` number, or the result.
+  [mut effects(heap_alloc)]
+  lastfmAnswer([i32] kind, [String] key, [i32] status, [String] body) {
+    [Document] doc{parse(body.view())}
+    [mut] error{0}
+    if(doc.parsed()) {
+      error = doc.asI32Or(doc.get(doc.root(), stringFrom("error").view()), 0)
+    }
+    [bool] ok{status >= 200 && status < 300 && doc.parsed() && error == 0}
+    if(this.tracing) {
+      this.note(stringFrom("lastfm answer ") + stringFromI32(kind) + stringFrom(": status ") + stringFromI32(status) +
+                stringFrom(", error ") + stringFromI32(error))
+    }
+    // A session Last.fm no longer takes: the user signs in again; the plays that wait stay.
+    if(error == 9 && kind >= 35) {
+      this.scrobbleFlying = 0
+      this.lastfmSignOut()
+      this.lastfmProblem = stringFrom("Last.fm asks you to sign in again.")
+      return()
+    }
+    [bool] current{key.view().equals(stringFromI32(this.lastfmRun).view())}
+    if(kind == 31) {
+      if(!current || this.lastfmSign != 1) {
+        return()
+      }
+      [String] token{doc.text(doc.get(doc.root(), stringFrom("token").view())).toOwned()}
+      if(!ok || token.count() == 0) {
+        this.lastfmSignFailed(this.lastfmProblemOf(status, error))
+        return()
+      }
+      this.lastfmToken = token
+      this.lastfmSign = 2
+      this.lastfmPollAt = clock_ms() + 3000.0f64
+      this.lastfmUntil = clock_ms() + 3500000.0f64
+      open_url(this.lastfmAuthPage())
+    }
+    if(kind == 32) {
+      if(!current || this.lastfmSign != 2) {
+        return()
+      }
+      this.lastfmPolling = false
+      [i32] session{doc.get(doc.root(), stringFrom("session").view())}
+      [String] sessionKey{doc.text(doc.get(session, stringFrom("key").view())).toOwned()}
+      [String] name{doc.text(doc.get(session, stringFrom("name").view())).toOwned()}
+      if(ok && sessionKey.count() > 0 && name.count() > 0) {
+        this.lastfmSession = sessionKey
+        this.lastfmUser = name
+        this.lastfmSign = 0
+        this.lastfmProblem = String{}
+        save_lastfm_prefs(this.lastfmKey, this.lastfmSecret, this.lastfmSession, this.lastfmUser)
+        this.placeLastfmFields()
+        if(this.settingsWindow != 0u64) {
+          ps_ui_window_show(this.settingsWindow)
+        }
+        this.lastfmAskTotal()
+        this.lastfmAskCount()
+        this.flushScrobbles()
+        return()
+      }
+      // Not allowed yet (14), or Last.fm could not be asked: the question is put again in a while.
+      if(error == 14 || status == 0 || error == 11 || error == 16) {
+        this.lastfmPollAt = clock_ms() + 3000.0f64
+        return()
+      }
+      if(error == 15 || error == 4) {
+        this.lastfmSignFailed(stringFrom("The sign-in ran out or was used. Try again."))
+        return()
+      }
+      this.lastfmSignFailed(this.lastfmProblemOf(status, error))
+    }
+    if(kind == 33) {
+      if(ok && current) {
+        [i32] user{doc.get(doc.root(), stringFrom("user").view())}
+        [i32] node{doc.get(user, stringFrom("playcount").view())}
+        [String] said{doc.text(node).toOwned()}
+        this.lastfmTotal = convert<i32>(said.view().trim().parseI64Or(convert<i64>(doc.asI32Or(node, -1))))
+      }
+    }
+    if(kind == 34) {
+      if(!key.view().equals(this.countKey.view())) {
+        return()
+      }
+      if(ok) {
+        [i32] track{doc.get(doc.root(), stringFrom("track").view())}
+        [i32] plays{doc.get(track, stringFrom("userplaycount").view())}
+        [String] said{doc.text(plays).toOwned()}
+        this.countPlays = convert<i32>(said.view().trim().parseI64Or(convert<i64>(doc.asI32Or(plays, 0))))
+        [i32] loved{doc.get(track, stringFrom("userloved").view())}
+        [String] lovedSaid{doc.text(loved).toOwned()}
+        this.countLoved = lovedSaid.view().trim().parseI64Or(convert<i64>(doc.asI32Or(loved, 0))) == 1i64
+      } else {
+        // A track Last.fm has never heard of (6) has no plays there yet.
+        if(error == 6) {
+          this.countPlays = 0
+          this.countLoved = false
+        }
+      }
+    }
+    if(kind == 36) {
+      [i32] sent{least_i32(this.scrobbleFlying, this.scrobbleQueue.count())}
+      this.scrobbleFlying = 0
+      // Last.fm away or asked too often, no answer, or an answer that is not Last.fm's (a network's sign-in page):
+      // the plays wait and are tried again in a minute. Any other answer settles them, also one that turned them
+      // down (they would be turned down again).
+      if(status == 0 || !doc.parsed() || error == 11 || error == 16 || error == 29) {
+        this.scrobbleRetryAt = clock_ms() + 60000.0f64
+        return()
+      }
+      [vector<String> mut] left{vector<String>()}
+      for([i32 mut] i{sent}; i < this.scrobbleQueue.count(); ++i) {
+        [String] line{this.scrobbleQueue[i]}
+        left.push(line)
+      }
+      this.scrobbleQueue = left
+      this.saveScrobbles()
+      if(!ok && error != 0) {
+        this.lastfmProblem = this.lastfmProblemOf(status, error)
+      }
+      this.flushScrobbles()
+    }
+    if(kind == 37) {
+      // Loving did not take: the heart goes back.
+      [String] trackKey{key.view().splitPart(stringFrom("\t").view(), 0).toOwned()}
+      [bool] wanted{key.view().splitPart(stringFrom("\t").view(), 1).equalsText("1")}
+      if(!ok && trackKey.view().equals(this.countKey.view()) && this.countLoved == wanted) {
+        this.countLoved = !wanted
+      }
+    }
+  }
+
+  // The current track's plays on Last.fm and its heart, ending at `right` on the line of the artist: "♥ 42 plays".
+  // Returns the width they take, 0 when there is nothing to say.
+  [mut effects(heap_alloc)]
+  drawPlays([f64] right, [f64] baseline) {
+    if(!this.lastfmSignedIn() || this.current < 0 || this.countPlays < 0) {
+      return(0.0f64)
+    }
+    [Track] track{this.library.tracks[this.current]}
+    if(!track.key.view().equals(this.countKey.view())) {
+      return(0.0f64)
+    }
+    [Painter] p{this.paint}
+    [String] text{counted(this.countPlays, stringFrom("play"), stringFrom("plays"))}
+    [f64] textWidth{p.width(11.5f64, 400, text)}
+    p.textRight(right, baseline, 11.5f64, 400, text_dim(), text)
+    // The heart: filled when the track is loved; a press loves it or takes that back.
+    [f64] heartX{right - textWidth - 19.0f64}
+    [bool] over{this.hovered(heartX - 3.0f64, baseline - 13.0f64, 20.0f64, 18.0f64)}
+    [mut] heart{stringFrom("♡")}
+    [u64 mut] ink{text_dim()}
+    if(over) {
+      ink = text_bright()
+    }
+    if(this.countLoved) {
+      heart = stringFrom("♥")
+      ink = warm_red()
+    }
+    p.text(heartX, baseline + 0.5f64, 13.0f64, 400, ink, heart)
+    this.addHit(heartX - 3.0f64, baseline - 13.0f64, 20.0f64, 18.0f64, HitKind.love, 0, 0)
+    return(textWidth + 30.0f64)
   }
 
   // --- The settings window ------------------------------------------------------------------------------------
@@ -5390,7 +6244,7 @@ Lur() {
   // when it is chosen, a server when Connect (or Return) is pressed, and the card says what happened.
 
   // The field shown in slot `f`: 0 the music folder, 1 and 2 the Plex address and token, 3 and 4 Jellyfin's address
-  // and API key.
+  // and API key, 5 and 6 the key and the secret of the Last.fm API account.
   [u64 effects(none)]
   settingsField([i32] f) {
     [u64 mut] field{this.musicField}
@@ -5411,6 +6265,12 @@ Lur() {
       if(this.jellyfinReveal) {
         field = this.jellyfinKeyShown
       }
+    }
+    if(f == 5) {
+      field = this.lastfmKeyField
+    }
+    if(f == 6) {
+      field = this.lastfmSecretField
     }
     return(field)
   }
@@ -5437,6 +6297,12 @@ Lur() {
     if(widget == this.jellyfinKeyField || widget == this.jellyfinKeyShown) {
       slot = 4
     }
+    if(widget == this.lastfmKeyField) {
+      slot = 5
+    }
+    if(widget == this.lastfmSecretField) {
+      slot = 6
+    }
     return(slot)
   }
 
@@ -5457,17 +6323,41 @@ Lur() {
     if(slot == 4) {
       this.draftJellyfinKey = text
     }
+    if(slot == 5) {
+      this.draftLastfmKey = text
+    }
+    if(slot == 6) {
+      this.draftLastfmSecret = text
+    }
   }
 
-  // Puts the field of slot `f` on its well; a token's field leaves room for SHOW.
+  // Puts the field of slot `f` on its well; a token's field leaves room for SHOW. Last.fm's two leave the canvas
+  // while Lur is signed in: the card then shows the sources in their place.
   [mut effects(none)]
   placeField([i32] f) {
     [f64 mut] width{settings_well_width(f) - 18.0f64}
     if(f == 2 || f == 4) {
       width = width - 44.0f64
     }
-    this.settingsPaint.canvas.place(this.settingsField(f), settings_well_x() + 9.0f64, settings_well_y(f, this.plexExtra()) + 2.0f64, width,
-                                    22.0f64)
+    if(f >= 5 && this.lastfmSignedIn()) {
+      this.settingsPaint.canvas.place(this.settingsField(f), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+      return()
+    }
+    this.settingsPaint.canvas.place(this.settingsField(f), settings_well_left(f) + 9.0f64,
+                                    settings_well_y(f, this.plexExtra()) + 2.0f64, width, 22.0f64)
+  }
+
+  // Last.fm's fields come and go with the sign-in.
+  [mut effects(none)]
+  placeLastfmFields() {
+    if(this.settingsWindow != 0u64) {
+      [bool] typing{this.settingsFocus != 0u64 && this.settingsSlotOf(this.settingsFocus) >= 5}
+      this.placeField(5)
+      this.placeField(6)
+      if(typing && this.lastfmSignedIn()) {
+        this.settingsPaint.canvas.focus()
+      }
+    }
   }
 
   // The address of server source `s` as Lur would ask it, from what is typed: "" while nothing names a host.
@@ -5518,7 +6408,13 @@ Lur() {
                                                12.5f64, ink)
       this.jellyfinKeyField = plain_text_field(stringFrom("Paste an API key"), String{}, true, 12.5f64, ink)
       this.jellyfinKeyShown = plain_text_field(stringFrom("Paste an API key"), String{}, false, 12.5f64, ink)
+      this.lastfmKeyField = plain_text_field(stringFrom("API key"), String{}, false, 12.5f64, ink)
+      this.lastfmSecretField = plain_text_field(stringFrom("Shared secret"), String{}, true, 12.5f64, ink)
     }
+    this.draftLastfmKey = this.lastfmKey
+    this.draftLastfmSecret = this.lastfmSecret
+    ps_ui_text_field_set_text(this.lastfmKeyField, this.lastfmKey)
+    ps_ui_text_field_set_text(this.lastfmSecretField, this.lastfmSecret)
     this.draftFolder = this.musicFolder
     this.draftPlexUrl = this.plexUrl
     this.draftPlexToken = this.plexToken
@@ -5531,10 +6427,11 @@ Lur() {
     ps_ui_text_field_set_text(this.jellyfinKeyField, this.jellyfinKey)
     this.plexReveal = false
     this.jellyfinReveal = false
-    for([i32 mut] f{0}; f < 5; ++f) {
+    for([i32 mut] f{0}; f < 7; ++f) {
       this.placeField(f)
     }
     this.settingsLaidOut()
+    this.lastfmAskTotal()
     this.settingsFocus = 0u64
     this.settingsX = -1.0f64
     this.settingsY = -1.0f64
@@ -5549,6 +6446,9 @@ Lur() {
     if(this.settingsWindow != 0u64) {
       if(this.plexSign != 0) {
         this.plexSignCancel()
+      }
+      if(this.lastfmSign != 0) {
+        this.lastfmSignCancel()
       }
       // The fields leave the canvas with the window and wait for the next time.
       ps_ui_window_close(this.settingsWindow)
@@ -5783,6 +6683,27 @@ Lur() {
     if(pressed == HitKind.setServer) {
       this.plexChoose(index)
     }
+    if(pressed == HitKind.setScrobble) {
+      if(index >= 0 && index < this.scrobbleFrom.count()) {
+        this.scrobbleFrom[index] = 1 - this.scrobbleFrom[index]
+        this.savePreferences()
+      }
+    }
+    if(pressed == HitKind.setLastfmSign) {
+      this.lastfmSignIn()
+    }
+    if(pressed == HitKind.setLastfmCancel) {
+      this.lastfmSignCancel()
+    }
+    if(pressed == HitKind.setLastfmPage) {
+      open_url(this.lastfmAuthPage())
+    }
+    if(pressed == HitKind.setLastfmOut) {
+      this.lastfmSignOut()
+    }
+    if(pressed == HitKind.setLastfmHelp) {
+      open_url(stringFrom("https://www.last.fm/api/account/create"))
+    }
     if(pressed == HitKind.setDone) {
       this.closeSettings()
     }
@@ -5819,6 +6740,9 @@ Lur() {
         this.plexSignProblem = String{}
         this.plexSignHint = String{}
       }
+      if(slot >= 5) {
+        this.lastfmProblem = String{}
+      }
       // A whole Plex address pasted where the token goes: the token is what stays.
       if(slot == 2 && text.view().contains(stringFrom("X-Plex-Token=").view())) {
         [String] token{token_in(text.view())}
@@ -5835,6 +6759,9 @@ Lur() {
       }
       if(slot == 3 || slot == 4) {
         this.settingsConnect(2)
+      }
+      if(slot >= 5 && this.lastfmSign == 0) {
+        this.lastfmSignIn()
       }
     }
   }
@@ -6248,16 +7175,202 @@ Lur() {
     this.drawLocalCard()
     this.drawServerCard(1)
     this.drawServerCard(2)
+    this.drawLastfmCard()
     // The foot: where the details are kept, and the way out.
     [f64] foot{height - 50.0f64}
     p.rect(0.0f64, foot, width, 1.0f64, 0x17181cffu64)
     p.rect(0.0f64, foot + 1.0f64, width, 1.0f64, 0xffffff0fu64)
     p.text(14.0f64, foot + 30.0f64, 11.5f64, 400, text_dim(),
-           stringFrom("Addresses and tokens stay on this Mac, in Lur’s preferences."))
+           stringFrom("Addresses, tokens and keys stay on this Mac, in Lur’s preferences."))
     this.drawSetButton(width - 12.0f64 - 84.0f64, foot + 13.0f64, 84.0f64, 26.0f64, stringFrom("DONE"), HitKind.setDone,
                        0, true, true)
     p.bevel(0.0f64, 0.0f64, width, height, 0x4a4d57ffu64, 0x101114ffu64)
     p.canvas.end()
+  }
+
+  // The plate of a card: its frame and the band of its head.
+  [mut effects(heap_alloc)]
+  drawPlate([f64] top, [f64] height) {
+    [Painter] p{this.settingsPaint}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    p.canvas.shadow(x, top + 1.0f64, width, height, 3.0f64, 12.0f64, 3.0f64, 0x00000066u64)
+    p.canvas.gradient(x, top, width, height, 3.0f64, 0x34373effu64, 0x2c2e35ffu64, true)
+    p.canvas.gradient(x, top, width, 32.0f64, 3.0f64, 0x41444cffu64, 0x363940ffu64, true)
+    p.rect(x + 1.0f64, top + 32.0f64, width - 2.0f64, 1.0f64, 0x1a1b1fffu64)
+    p.rect(x + 1.0f64, top + 33.0f64, width - 2.0f64, 1.0f64, 0xffffff0du64)
+    p.rect(x + 3.0f64, top + 1.0f64, width - 6.0f64, 1.0f64, 0xffffff26u64)
+    p.canvas.strokeRect(x + 0.5f64, top + 0.5f64, width - 1.0f64, height - 1.0f64, 3.0f64, 1.0f64, 0x15161affu64)
+  }
+
+  // A box to tick with its words, at (x, y) and 22 high: lit and ticked when `on`. Returns its width.
+  [mut effects(heap_alloc)]
+  drawTick([f64] x, [f64] y, [String] words, [bool] on, [HitKind] kind, [i32] index) {
+    [Painter] p{this.settingsPaint}
+    [u64] lcd{this.lcd()}
+    [f64] width{32.0f64 + p.width(12.0f64, 500, words) + 10.0f64}
+    [bool] over{this.setOver(x, y, width, 22.0f64)}
+    [bool] down{over && this.settingsPressed == kind && this.settingsPressedIndex == index}
+    p.button(x, y, width, 22.0f64, down)
+    if(over && !down) {
+      p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, 20.0f64, 0xffffff12u64)
+    }
+    [f64 mut] nudge{0.0f64}
+    if(down) {
+      nudge = 1.0f64
+    }
+    [f64] boxX{x + 8.0f64}
+    [f64] boxY{y + 5.0f64 + nudge}
+    p.well(boxX, boxY, 12.0f64, 12.0f64, well_black())
+    [u64 mut] ink{text_dim()}
+    if(on) {
+      ink = text_bright()
+      p.rect(boxX + 1.0f64, boxY + 1.0f64, 10.0f64, 10.0f64, with_alpha(lcd, 0.22f64))
+      p.canvas.line(boxX + 2.5f64, boxY + 6.5f64, boxX + 5.0f64, boxY + 9.0f64, 1.6f64, lcd)
+      p.canvas.line(boxX + 5.0f64, boxY + 9.0f64, boxX + 9.5f64, boxY + 3.0f64, 1.6f64, lcd)
+    }
+    p.text(x + 26.0f64, y + 15.5f64 + nudge, 12.0f64, 500, ink, words)
+    this.setHit(x, y, width, 22.0f64, kind, index)
+    return(width)
+  }
+
+  // Last.fm's card. Signed out: the key and the secret of the API account, and the button that signs in through
+  // the browser. Signed in: whose account it is, and a box for each source whose plays are sent there.
+  [mut effects(heap_alloc)]
+  drawLastfmCard() {
+    [Painter] p{this.settingsPaint}
+    [f64] top{settings_card_top(3, this.plexExtra())}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    [u64] lcd{this.lcd()}
+    [u64] red{0xd51007ffu64}
+    [bool] signed{this.lastfmSignedIn()}
+    this.drawPlate(top, 118.0f64)
+    [f64 mut] glow{0.22f64}
+    [u64 mut] glyph{text_dim()}
+    if(signed) {
+      glow = 1.0f64
+      glyph = text_bright()
+    }
+    p.round(x + 1.0f64, top + 1.0f64, 3.0f64, 116.0f64, 1.5f64, with_alpha(red, glow))
+    // A record with its play counted: a disc and a tick of the needle.
+    p.canvas.strokeCircle(x + 22.5f64, top + 16.0f64, 6.5f64, 1.3f64, glyph)
+    p.canvas.fillCircle(x + 22.5f64, top + 16.0f64, 1.6f64, with_alpha(red, 0.3f64 + 0.7f64 * glow))
+    p.text(x + 40.0f64, top + 21.0f64, 13.5f64, 600, text_bright(), stringFrom("Last.fm"))
+    [mut] word{stringFrom("Not signed in")}
+    [u64 mut] ink{text_dim()}
+    [u64 mut] dotFill{0x00000000u64}
+    [mut] dotRing{text_dim()}
+    if(signed) {
+      word = stringFrom("Signed in")
+      ink = text_normal()
+      dotFill = lcd
+      dotRing = lcd
+    }
+    if(this.lastfmSign != 0) {
+      word = stringFrom("Signing in…")
+      dotFill = with_alpha(text_normal(), 0.6f64 + 0.4f64 * sine(this.now / 160.0f64))
+      dotRing = dotFill
+    }
+    [f64] right{x + width - 14.0f64}
+    p.textRight(right, top + 20.5f64, 11.5f64, 400, ink, word)
+    p.dot(right - p.width(11.5f64, 400, word) - 9.0f64, top + 16.5f64, dotFill, dotRing)
+    [mut] line{stringFrom("Shows how often you played a track, and keeps your plays.")}
+    [u64 mut] lineInk{text_normal()}
+    [i32 mut] mark{0}
+    [mut] help{String{}}
+    [HitKind mut] helpKind{HitKind.setLastfmHelp}
+    [mut] action{stringFrom("SIGN IN WITH LAST.FM")}
+    [HitKind mut] actKind{HitKind.setLastfmSign}
+    [f64 mut] actWidth{164.0f64}
+    [bool mut] canAct{false}
+    [bool mut] lit{false}
+    if(signed) {
+      // Which sources' plays are sent.
+      p.label(26.0f64, top + 59.0f64, text_dim(), stringFrom("SEND PLAYS"))
+      [f64 mut] chipX{settings_well_x()}
+      chipX = chipX + this.drawTick(chipX, top + 44.0f64, stringFrom("Local files"), this.scrobbles(0),
+                                    HitKind.setScrobble, 0) + 6.0f64
+      chipX = chipX + this.drawTick(chipX, top + 44.0f64, stringFrom("Plex"), this.scrobbles(1), HitKind.setScrobble, 1) +
+              6.0f64
+      this.drawTick(chipX, top + 44.0f64, stringFrom("Jellyfin"), this.scrobbles(2), HitKind.setScrobble, 2)
+      mark = 2
+      lineInk = text_bright()
+      line = stringFrom("Signed in as ") + own(this.lastfmUser)
+      if(this.lastfmTotal >= 0) {
+        line.append(" · ")
+        line = line + counted(this.lastfmTotal, stringFrom("play"), stringFrom("plays"))
+      }
+      if(this.scrobbleQueue.count() > 0) {
+        help = counted(this.scrobbleQueue.count(), stringFrom("play waits"), stringFrom("plays wait")) +
+               stringFrom(" to be sent.")
+      }
+      if(this.lastfmProblem.count() > 0) {
+        help = this.lastfmProblem
+      }
+      action = stringFrom("SIGN OUT")
+      actKind = HitKind.setLastfmOut
+      actWidth = 84.0f64
+      canAct = true
+    } else {
+      this.drawWell(5, stringFrom("API KEY"))
+      this.drawWell(6, stringFrom("SECRET"))
+      [bool] typed{this.draftLastfmKey.view().trim().count() > 0 && this.draftLastfmSecret.view().trim().count() > 0}
+      canAct = typed
+      lit = typed
+      if(typed) {
+        line = stringFrom("Sign in to allow Lur in your browser.")
+      } else {
+        line = stringFrom("Paste your Last.fm API key and secret.")
+        help = stringFrom("Make an API account at Last.fm ↗")
+      }
+      if(this.lastfmProblem.count() > 0) {
+        mark = 3
+        line = this.lastfmProblem
+        lineInk = warm_red()
+      }
+      if(this.lastfmSign != 0) {
+        mark = 1
+        lineInk = text_bright()
+        line = stringFrom("Asking Last.fm for a sign-in page…")
+        help = String{}
+        if(this.lastfmSign == 2) {
+          line = stringFrom("Allow Lur in your browser, then come back.")
+          help = stringFrom("Open the page again ↗")
+          helpKind = HitKind.setLastfmPage
+        }
+        action = stringFrom("CANCEL")
+        actKind = HitKind.setLastfmCancel
+        actWidth = 100.0f64
+        canAct = true
+        lit = false
+      }
+    }
+    [f64] rowY{top + 74.0f64}
+    [f64] actX{x + width - 14.0f64 - actWidth}
+    this.drawSetButton(actX, rowY + 5.0f64, actWidth, 26.0f64, action, actKind, 3, canAct, lit)
+    [f64 mut] textX{x + 14.0f64}
+    if(mark != 0) {
+      this.drawMark(mark, textX + 6.0f64, rowY + 10.0f64)
+      textX = textX + 20.0f64
+    }
+    p.text(textX, rowY + 14.5f64, 12.5f64, 400, lineInk, p.fit(line, 12.5f64, 400, actX - 12.0f64 - textX))
+    if(help.count() > 0) {
+      [f64] helpWidth{p.width(11.5f64, 400, help)}
+      [u64 mut] helpInk{text_dim()}
+      if(!signed) {
+        // A link: underlined, and brighter under the pointer.
+        helpInk = mix_color(lcd, text_bright(), 0.25f64)
+        [f64 mut] under{0.4f64}
+        if(this.setOver(textX, rowY + 19.0f64, helpWidth, 16.0f64)) {
+          helpInk = text_bright()
+          under = 0.9f64
+        }
+        p.rect(textX, rowY + 32.5f64, helpWidth, 1.0f64, with_alpha(helpInk, under))
+        this.setHit(textX, rowY + 19.0f64, helpWidth, 16.0f64, helpKind, 3)
+      }
+      p.text(textX, rowY + 30.0f64, 11.5f64, 400, helpInk, p.fit(help, 11.5f64, 400, actX - 12.0f64 - textX))
+    }
   }
 
   // The frame and the head of the card of source `s`: its name, how it is doing, and its switch. `ready` is whether
@@ -6269,13 +7382,7 @@ Lur() {
     [f64] width{settings_width() - 24.0f64}
     [u64] lcd{this.lcd()}
     [f64] glide{ease_out(this.switchGlide[s])}
-    p.canvas.shadow(x, top + 1.0f64, width, height, 3.0f64, 12.0f64, 3.0f64, 0x00000066u64)
-    p.canvas.gradient(x, top, width, height, 3.0f64, 0x34373effu64, 0x2c2e35ffu64, true)
-    p.canvas.gradient(x, top, width, 32.0f64, 3.0f64, 0x41444cffu64, 0x363940ffu64, true)
-    p.rect(x + 1.0f64, top + 32.0f64, width - 2.0f64, 1.0f64, 0x1a1b1fffu64)
-    p.rect(x + 1.0f64, top + 33.0f64, width - 2.0f64, 1.0f64, 0xffffff0du64)
-    p.rect(x + 3.0f64, top + 1.0f64, width - 6.0f64, 1.0f64, 0xffffff26u64)
-    p.canvas.strokeRect(x + 0.5f64, top + 0.5f64, width - 1.0f64, height - 1.0f64, 3.0f64, 1.0f64, 0x15161affu64)
+    this.drawPlate(top, height)
     // The source's own colour down the left edge, faint while it is off.
     [u64 mut] tint{0x9aa0acffu64}
     if(s == 1) {
@@ -6368,12 +7475,12 @@ Lur() {
   [mut effects(heap_alloc)]
   drawWell([i32] f, [String] label) {
     [Painter] p{this.settingsPaint}
-    [f64] x{settings_well_x()}
+    [f64] x{settings_well_left(f)}
     [f64] y{settings_well_y(f, this.plexExtra())}
     [f64] width{settings_well_width(f)}
     [u64] lcd{this.lcd()}
     [bool] focused{this.settingsFocus != 0u64 && this.settingsFocus == this.settingsField(f)}
-    p.label(26.0f64, y + 17.0f64, text_dim(), label)
+    p.label(settings_label_left(f), y + 17.0f64, text_dim(), label)
     if(focused) {
       p.canvas.shadow(x, y, width, 26.0f64, 2.0f64, 10.0f64, 0.0f64, with_alpha(lcd, 0.5f64))
     }
@@ -6921,11 +8028,15 @@ settings_width() {
 // `extra` is what the Plex card's rows of libraries add to it: everything under them moves down by it.
 [f64 effects(none)]
 settings_height([f64] extra) {
-  return(522.0f64 + extra)
+  return(650.0f64 + extra)
 }
 
 [f64 effects(none)]
 settings_card_top([i32] s, [f64] extra) {
+  // The fourth card is Last.fm's.
+  if(s == 3) {
+    return(470.0f64 + extra)
+  }
   if(s == 1) {
     return(150.0f64)
   }
@@ -6938,6 +8049,24 @@ settings_card_top([i32] s, [f64] extra) {
 [f64 effects(none)]
 settings_well_x() {
   return(104.0f64)
+}
+
+// Where the well of slot `f` starts: all in one column, but Last.fm's secret (6), which stands beside its key (5).
+[f64 effects(none)]
+settings_well_left([i32] f) {
+  if(f == 6) {
+    return(322.0f64)
+  }
+  return(104.0f64)
+}
+
+// Where its label starts.
+[f64 effects(none)]
+settings_label_left([i32] f) {
+  if(f == 6) {
+    return(268.0f64)
+  }
+  return(26.0f64)
 }
 
 [f64 effects(none)]
@@ -6954,6 +8083,9 @@ settings_well_y([i32] f, [f64] extra) {
   if(f == 3) {
     return(352.0f64 + extra)
   }
+  if(f >= 5) {
+    return(512.0f64 + extra)
+  }
   return(384.0f64 + extra)
 }
 
@@ -6961,6 +8093,12 @@ settings_well_y([i32] f, [f64] extra) {
 settings_well_width([i32] f) {
   if(f == 0) {
     return(304.0f64)
+  }
+  if(f == 5) {
+    return(150.0f64)
+  }
+  if(f == 6) {
+    return(172.0f64)
   }
   return(390.0f64)
 }
@@ -7022,24 +8160,4 @@ random_below([i32] count, [f64] seed) {
     pick = 0
   }
   return(pick)
-}
-
-// A loudness outline made from a track's key, for a track whose file cannot be read (a stream) and until the real one
-// is ready: a quiet start and end, phrases, and detail.
-[vector<f64> effects(heap_alloc)]
-fallback_wave([StringView] key, [i32] count) {
-  [f64 mut] seed{0.0f64}
-  for([i32 mut] i{0}; i < key.count(); ++i) {
-    seed = seed + convert<f64>(key.byteAt(i)) * convert<f64>(i + 1)
-  }
-  [vector<f64> mut] out{vector<f64>()}
-  [f64] phase{seed - round_down(seed / 6.0f64) * 6.0f64}
-  for([i32 mut] i{0}; i < count; ++i) {
-    [f64] p{convert<f64>(i) / convert<f64>(count - 1)}
-    [f64] envelope{most(0.12f64, least(1.0f64, least(p * 7.0f64, (1.0f64 - p) * 6.0f64)))}
-    [f64] section{0.7f64 + 0.3f64 * sine(p * 3.14159265f64 * 4.0f64 + phase)}
-    [f64] detail{0.35f64 + 0.65f64 * (sine(seed * 0.01f64 + convert<f64>(i) * 12.9898f64) * 0.5f64 + 0.5f64)}
-    out.push(envelope * section * detail)
-  }
-  return(out)
 }
