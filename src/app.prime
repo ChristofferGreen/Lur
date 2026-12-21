@@ -131,6 +131,12 @@ Lur() {
   [i32 mut] seekColor{0}
   [bool mut] seekRemaining{false}
   [bool mut] seekTip{true}
+  // What the bar shows of a track that has no waveform (a stream, or the style None): 0 a thin line with the
+  // times beside it, 1 the played part filled, 2 a ruler of the track's time, 3 segments, 4 nothing.
+  [i32 mut] seekBare{0}
+  // Whether the track has no waveform to wait for: a stream, or a file that could not be read. It stays as the
+  // last track left it while nothing plays (and over a relaunch), so the bar does not change its shape for that.
+  [bool mut] waveNone{false}
   [u64 mut] seekMenu{0u64}
   // What Lur tells the Plex server of playback (see "Telling Plex what plays"): the track it last told of, which
   // start of it (startTrack counts them), and in which state (0 none, 1 playing, 2 paused, 3 stopped); when it
@@ -731,6 +737,8 @@ Lur() {
     this.waveformReady = false
     // No outline until the track's own is read; a track that cannot be read (a stream) never gets one.
     this.wave = vector<f64>()
+    // Only a file is read: a server's stream is known to have none before it is asked for.
+    this.waveNone = this.library.tracks[this.current].source != SourceKind.local
     this.waveform = read_waveform(this.library.tracks[this.current].location, wave_bars())
   }
 
@@ -1468,7 +1476,7 @@ Lur() {
 
   // The seek bar: the track's loudness as a waveform (played part in the album colour), and a glass handle with the
   // time, a playhead, and the live spectrum inside it. A track whose loudness could not be read (a stream) has no
-  // waveform: only the handle and its live spectrum.
+  // waveform: the bar then has the look chosen for that (`seekBare`), a thin line unless another was picked.
   [mut effects(heap_alloc)]
   drawSeekBar() {
     [Painter] p{this.paint}
@@ -1478,12 +1486,16 @@ Lur() {
     [f64] height{40.0f64}
     [u64] accent{this.seekAccent()}
     [u64] lcd{lcd_of(accent)}
-    p.well(x, y, width, height, lcd_black())
     [f64] duration{this.trackDuration()}
     [f64 mut] fraction{0.0f64}
     if(duration > 0.0f64) {
       fraction = clamp_unit(this.elapsed() / duration)
     }
+    if(this.seekThin()) {
+      this.drawSeekThin(x, y, width, height, fraction, duration)
+      return()
+    }
+    p.well(x, y, width, height, lcd_black())
     [f64] handleX{x + 1.0f64 + (width - 74.0f64) * fraction}
     [f64] handleCenter{handleX + 36.0f64}
     [i32] bars{wave_bars()}
@@ -1494,10 +1506,13 @@ Lur() {
     [f64] floor{y + height - 3.0f64}
     [i32] style{this.seekStyle}
     // The track's own loudness, if it could be read and the style shows it.
-    [bool] outlined{this.wave.count() == bars && style != 4}
+    [bool] outlined{this.seekOutlined()}
     [u64 mut] quiet{0x343941ffu64}
     if(style == 3) {
       quiet = 0x565c68ffu64
+    }
+    if(!outlined && this.seekBareNow()) {
+      this.drawSeekBare(x, y, width, height, fraction, duration, accent)
     }
     // How tall each bar is and its colour; a bar of no height is not drawn.
     [vector<f64> mut] tall{vector<f64>()}
@@ -1609,6 +1624,152 @@ Lur() {
     this.addHit(x, y, width, height, HitKind.seek, 0, 0)
   }
 
+  // What the well shows of a track without a waveform, under the handle: the played part filled, a ruler of the
+  // track's time, or segments that light up. (The thin line is drawSeekThin; Empty draws nothing.)
+  [mut effects(heap_alloc)]
+  drawSeekBare([f64] x, [f64] y, [f64] width, [f64] height, [f64] fraction, [f64] duration, [u64] accent) {
+    [Painter] p{this.paint}
+    [f64] middle{y + height / 2.0f64}
+    [f64] floor{y + height - 3.0f64}
+    [f64] span{width - 2.0f64}
+    // Where the playhead is: the line in the handle.
+    [f64] played{span * fraction}
+    if(this.seekBare == 1 && this.current >= 0 && played > 0.5f64) {
+      p.canvas.gradient(x + 1.0f64, y + 2.0f64, played, height - 4.0f64, 0.0f64, with_alpha(accent, 0.5f64), with_alpha(accent, 0.2f64),
+                        true)
+      p.rect(x + 1.0f64, y + 2.0f64, played, 1.0f64, with_alpha(accent, 0.75f64))
+    }
+    if(this.seekBare == 2 && duration > 0.0f64) {
+      // A tick at every step of time, a taller one at every greater step; the steps are as fine as leaves the
+      // ticks five units apart.
+      [f64] perSecond{span / duration}
+      [f64 mut] minor{300.0f64}
+      [f64 mut] major{1800.0f64}
+      if(60.0f64 * perSecond >= 5.0f64) {
+        minor = 60.0f64
+        major = 300.0f64
+      }
+      if(30.0f64 * perSecond >= 5.0f64) {
+        minor = 30.0f64
+        major = 300.0f64
+      }
+      if(10.0f64 * perSecond >= 5.0f64) {
+        minor = 10.0f64
+        major = 60.0f64
+      }
+      if(5.0f64 * perSecond >= 5.0f64) {
+        minor = 5.0f64
+        major = 30.0f64
+      }
+      [i32] ticks{convert<i32>(round_down(duration / minor))}
+      [i32] every{convert<i32>(major / minor)}
+      for([i32 mut] i{1}; i <= ticks && i < 400; ++i) {
+        [f64] at{convert<f64>(i) * minor}
+        [f64] tx{x + 1.0f64 + span * at / duration}
+        [f64 mut] tall{7.0f64}
+        [u64 mut] ink{0x343941ffu64}
+        if(remainder(i, every) == 0) {
+          tall = 16.0f64
+          ink = 0x565c68ffu64
+        }
+        if(this.current >= 0 && at / duration <= fraction) {
+          ink = accent
+          if(remainder(i, every) != 0) {
+            ink = with_alpha(accent, 0.6f64)
+          }
+        }
+        p.rect(tx - 0.5f64, this.seekTop(tall, middle, floor), 1.0f64, tall, ink)
+      }
+    }
+    if(this.seekBare == 3) {
+      [i32] count{40}
+      [f64] inner{width - 8.0f64}
+      [f64] pitch{inner / convert<f64>(count)}
+      [f64] tall{12.0f64}
+      for([i32 mut] i{0}; i < count; ++i) {
+        [f64] sx{x + 4.0f64 + convert<f64>(i) * pitch}
+        [f64] top{this.seekTop(tall, middle, floor)}
+        p.rect(sx, top, pitch - 2.0f64, tall, 0x22252bffu64)
+        // How much of this segment has been played: the one the playhead is in glows part of the way.
+        [f64] lit{clamp_unit(fraction * convert<f64>(count) - convert<f64>(i))}
+        if(this.current >= 0 && lit > 0.0f64) {
+          p.rect(sx, top, pitch - 2.0f64, tall, with_alpha(accent, 0.25f64 + 0.75f64 * lit))
+        }
+      }
+    }
+  }
+
+  // The bar of a track without a waveform as a thin line: the time played before it, the track's length (or
+  // what is left of it) after it, a round knob at the playhead, and the live spectrum rising around the knob.
+  [mut effects(heap_alloc)]
+  drawSeekThin([f64] x, [f64] y, [f64] width, [f64] height, [f64] fraction, [f64] duration) {
+    [Painter] p{this.paint}
+    [u64] accent{this.seekAccent()}
+    [u64] lcd{lcd_of(accent)}
+    [f64] middle{y + height / 2.0f64}
+    [f64] railX{x + seek_thin_margin()}
+    [f64] railWidth{width - 2.0f64 * seek_thin_margin()}
+    [bool] live{this.current >= 0}
+    [bool] over{live && (this.seeking || this.hovered(x, y, width, height))}
+    // The line, pressed into the panel; over it, a little thicker.
+    [f64 mut] thick{4.0f64}
+    if(over) {
+      thick = 6.0f64
+    }
+    p.round(railX, middle - thick / 2.0f64 + 1.0f64, railWidth, thick, thick / 2.0f64, 0xffffff1au64)
+    p.round(railX, middle - thick / 2.0f64, railWidth, thick, thick / 2.0f64, lcd_black())
+    if(!live) {
+      this.addHit(x, y, width, height, HitKind.seek, 0, 0)
+      return()
+    }
+    [f64] knobX{railX + railWidth * fraction}
+    if(this.seekLive) {
+      // The spectrum, small, on the line around the knob: it fades out to both sides.
+      for([i32 mut] i{0}; i < 14; ++i) {
+        [f64] offset{(convert<f64>(i) - 6.5f64) * 4.0f64}
+        [f64] bx{knobX + offset - 1.0f64}
+        if(bx >= railX && bx + 2.0f64 <= railX + railWidth) {
+          [f64] t{clamp_unit(1.0f64 - absolute(offset) / 30.0f64)}
+          [f64] weight{t * t * (3.0f64 - 2.0f64 * t)}
+          [f64] tall{(1.0f64 + 12.0f64 * (1.0f64 - 0.035f64 * convert<f64>(i)) * this.level(i, 14)) * weight}
+          p.rect(bx, middle - thick / 2.0f64 - 1.0f64 - tall, 2.0f64, tall, with_alpha(lcd, 0.85f64 * weight))
+          if(this.seekMirror) {
+            p.rect(bx, middle + thick / 2.0f64 + 1.0f64, 2.0f64, tall, with_alpha(lcd, 0.85f64 * weight))
+          }
+        }
+      }
+    }
+    if(knobX - railX > 0.5f64) {
+      p.round(railX, middle - thick / 2.0f64, knobX - railX, thick, thick / 2.0f64, accent)
+    }
+    if(over) {
+      // Where a press would take it.
+      [f64] px{limit(this.pointerX, railX, railX + railWidth)}
+      p.rect(px - 0.5f64, middle - 7.0f64, 1.0f64, 14.0f64, 0xffffff80u64)
+    }
+    [f64 mut] radius{6.0f64}
+    if(over) {
+      radius = 7.0f64
+    }
+    p.canvas.shadow(knobX - radius, middle - radius, radius * 2.0f64, radius * 2.0f64, radius, 10.0f64, 0.0f64, with_alpha(accent, 0.55f64))
+    p.canvas.fillCircle(knobX, middle + 0.5f64, radius + 0.5f64, 0x15161ab3u64)
+    p.canvas.fillCircle(knobX, middle, radius, 0xf4f6f8ffu64)
+    p.canvas.fillCircle(knobX, middle, radius - 3.5f64, accent)
+    // The times: played before the line; after it the length, or what is left.
+    [String] before{clock_text(this.elapsed())}
+    [mut] after{String{}}
+    if(duration > 0.0f64) {
+      after = clock_text(duration)
+      if(this.seekRemaining) {
+        after = stringFrom("-") + clock_text(most(0.0f64, duration - this.elapsed()))
+      }
+    }
+    p.spaced(x + 2.0f64, middle + 4.5f64, 12.0f64, 600, text_bright(), before, 0.6f64)
+    [f64] afterWidth{p.spacedWidth(12.0f64, 600, after, 0.6f64)}
+    p.spaced(x + width - 2.0f64 - afterWidth, middle + 4.5f64, 12.0f64, 600, text_normal(), after, 0.6f64)
+    this.addHit(x, y, width, height, HitKind.seek, 0, 0)
+  }
+
   // Where a part of the waveform that is `tall` starts: about the middle when mirrored, else up from the floor.
   [f64 effects(none)]
   seekTop([f64] tall, [f64] middle, [f64] floor) {
@@ -1637,7 +1798,7 @@ Lur() {
   }
 
   // The seek bar's context menu, the system's (it would not fit in the player's window): made when first asked
-  // for, its check marks set each time. Its items are the commands 41 to 58 of `runCommand`.
+  // for, its check marks set each time. Its items are the commands 41 to 58 and 60 to 64 of `runCommand`.
   [mut effects(heap_alloc)]
   openSeekMenu([f64] x, [f64] y) {
     if(this.seekMenu == 0u64) {
@@ -1652,6 +1813,14 @@ Lur() {
       ps_ui_menu_add_separator(menu)
       ps_ui_menu_add_item(menu, "Mirrored", "", 46)
       ps_ui_menu_add_item(menu, "Live Spectrum at the Handle", "", 47)
+      ps_ui_menu_add_separator(menu)
+      ps_ui_menu_add_item(menu, "Without a Waveform", "", 59)
+      ps_ui_menu_set_enabled(menu, 59, false)
+      ps_ui_menu_add_item(menu, "Thin Line", "", 60)
+      ps_ui_menu_add_item(menu, "Filled Progress", "", 61)
+      ps_ui_menu_add_item(menu, "Ruler", "", 62)
+      ps_ui_menu_add_item(menu, "Segments", "", 63)
+      ps_ui_menu_add_item(menu, "Empty", "", 64)
       ps_ui_menu_add_separator(menu)
       ps_ui_menu_add_item(menu, "Colour", "", 49)
       ps_ui_menu_set_enabled(menu, 49, false)
@@ -1671,6 +1840,7 @@ Lur() {
     for([i32 mut] i{0}; i < 5; ++i) {
       ps_ui_menu_set_checked(this.seekMenu, 41 + i, this.seekStyle == i)
       ps_ui_menu_set_checked(this.seekMenu, 50 + i, this.seekColor == i)
+      ps_ui_menu_set_checked(this.seekMenu, 60 + i, this.seekBare == i)
     }
     ps_ui_menu_set_checked(this.seekMenu, 46, this.seekMirror)
     ps_ui_menu_set_checked(this.seekMenu, 47, this.seekLive)
@@ -1704,7 +1874,11 @@ Lur() {
     if(command == 57) {
       this.seekTip = !this.seekTip
     }
+    if(command >= 60 && command <= 64) {
+      this.seekBare = command - 60
+    }
     if(command == 58) {
+      this.seekBare = 0
       this.seekStyle = 0
       this.seekMirror = true
       this.seekLive = true
@@ -1753,7 +1927,30 @@ Lur() {
 
   [f64 effects(none)]
   seekFraction([f64] px) {
+    if(this.seekThin()) {
+      // Along the line between the two times.
+      return(clamp_unit((px - 12.0f64 - seek_thin_margin()) / (526.0f64 - 2.0f64 * seek_thin_margin())))
+    }
     return(clamp_unit((px - 12.0f64 - 37.0f64) / (526.0f64 - 74.0f64)))
+  }
+
+  // Whether the track's waveform is what the bar shows: it could be read, and the style is not None.
+  [bool effects(none)]
+  seekOutlined() {
+    return(this.wave.count() == wave_bars() && this.seekStyle != 4)
+  }
+
+  // Whether the bar has no waveform to show and none to wait for: the track has none, or the style is None. A
+  // file whose waveform is still being read is neither: its bar is the well, empty for that moment.
+  [bool effects(none)]
+  seekBareNow() {
+    return(this.seekStyle == 4 || this.waveNone)
+  }
+
+  // Whether the bar is the thin line now: there is no waveform to show, and that is the look chosen for it.
+  [bool effects(none)]
+  seekThin() {
+    return(this.seekBare == 0 && this.seekBareNow())
   }
 
   // The playing track's length: what its tags or server say, else what the player found.
@@ -5239,6 +5436,8 @@ Lur() {
     ps_ui_pref_set_bool("seekLive", this.seekLive)
     ps_ui_pref_set_bool("seekRemaining", this.seekRemaining)
     ps_ui_pref_set_bool("seekTip", this.seekTip)
+    ps_ui_pref_set_int("seekBare", this.seekBare)
+    ps_ui_pref_set_bool("seekWaveNone", this.waveNone)
     ps_ui_pref_set_bool("sourceLocal", this.sources[0].on)
     ps_ui_pref_set_bool("sourcePlex", this.sources[1].on)
     ps_ui_pref_set_bool("sourceJellyfin", this.sources[2].on)
@@ -5437,6 +5636,8 @@ Lur() {
     this.seekLive = ps_ui_pref_get_bool("seekLive", true)
     this.seekRemaining = ps_ui_pref_get_bool("seekRemaining", false)
     this.seekTip = ps_ui_pref_get_bool("seekTip", true)
+    this.seekBare = most_i32(0, least_i32(4, ps_ui_pref_get_int("seekBare", 0)))
+    this.waveNone = ps_ui_pref_get_bool("seekWaveNone", false)
     this.sources[0].on = ps_ui_pref_get_bool("sourceLocal", true)
     this.sources[1].on = ps_ui_pref_get_bool("sourcePlex", false)
     this.sources[2].on = ps_ui_pref_get_bool("sourceJellyfin", false)
@@ -5621,6 +5822,10 @@ Lur() {
       }
       this.ensureTimer()
     }
+    if(kind == UiEventKind.waveform && event.widget == this.waveform.handle && event.command != 1) {
+      // The file could not be read.
+      this.waveNone = true
+    }
     if(kind == UiEventKind.waveform && event.widget == this.waveform.handle && event.command == 1) {
       this.wave = vector<f64>()
       for([i32 mut] i{0}; i < wave_bars(); ++i) {
@@ -5708,7 +5913,7 @@ Lur() {
     if(command == 15) {
       this.closeSettings()
     }
-    if(command >= 41 && command <= 58) {
+    if((command >= 41 && command <= 58) || (command >= 60 && command <= 64)) {
       this.seekMenuCommand(command)
     }
   }
@@ -7536,6 +7741,12 @@ Lur() {
 
 // The settings window in units: its size, where the card of each source starts, and the well of each field (26
 // high).
+// The room the thin seek bar leaves at each end of its line, for the times.
+[f64 effects(none)]
+seek_thin_margin() {
+  return(58.0f64)
+}
+
 [f64 effects(none)]
 settings_width() {
   return(520.0f64)

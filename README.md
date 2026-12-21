@@ -14,7 +14,10 @@ through PrimeStruct's native UI.
   volume slider, a waveform seek bar whose handle shows the time and the live spectrum, and Shuffle, Repeat and
   Playlist toggles. Shuffle draws from a bag: every track once before it refills; Previous walks back.
 - The seek bar draws the track's real waveform, read from the file. A track that cannot be read ahead (a stream from
-  Plex or Jellyfin) has none, and gets none invented: its bar shows the live spectrum at the handle only.
+  Plex or Jellyfin) has none, and gets none invented: its bar is a thin line with a round knob, the time played
+  before it and the track's length after it, and the live spectrum small around the knob. The same menu offers
+  other looks for a bar without a waveform: Filled Progress, Ruler (a tick every few seconds, a taller one every
+  minute or so), Segments, or Empty (the well with only the handle).
   Right-click the bar (or Control-click) to change how it looks: the waveform as Bars, Blocks, Filled, Line or None,
   mirrored about the middle or standing on the floor, the live spectrum at the handle on or off, its colour (from
   the album art, or green, amber, ice or white), time elapsed or remaining in the handle, the time under the pointer,
