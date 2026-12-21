@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Writes HTTP fixtures that stand in for a Plex and a Jellyfin server in headless demo sessions, over the albums of
+make_demo_library.py: Plex ("Living Room NAS") holds every album and the playlist Deep Focus; Jellyfin ("Media PC")
+holds five albums and the playlist Late Night Drive. PrimeStruct's headless backend answers a request with the file at
+the URL's path, or the file for its path and query (docs/architecture/NativeUiPlan.md section 20).
+
+    python3 tools/make_demo_servers.py FIXTURES_DIR LIBRARY_DIR
+"""
+
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from make_demo_library import ALBUMS, safe  # noqa: E402
+
+JELLYFIN_ALBUMS = [0, 2, 5, 6, 7]
+DEEP_FOCUS = [[6, 0], [6, 2], [0, 2], [2, 1], [5, 3], [6, 5], [0, 7], [2, 0], [2, 3], [11, 1], [5, 1]]
+LATE_NIGHT = [[6, 2], [7, 0], [2, 6], [0, 3], [6, 5], [5, 4]]
+
+
+def write(root, path, data):
+    full = os.path.join(root, path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as out:
+        if isinstance(data, str):
+            out.write(data)
+        else:
+            json.dump(data, out, indent=1)
+
+
+def plex_track(album, track):
+    title, artist, year, genre, fmt, rate, kbps, accent, tracks = ALBUMS[album]
+    return {
+        "ratingKey": str(1000 + album * 100 + track), "title": tracks[track][0], "grandparentTitle": artist,
+        "parentTitle": title, "parentRatingKey": str(100 + album), "index": track + 1, "parentIndex": 1,
+        "parentYear": year, "duration": tracks[track][1] * 1000, "parentThumb": "/library/metadata/%d/thumb" % (100 + album),
+        "Media": [{"audioCodec": fmt.lower(), "bitrate": kbps,
+                   "Part": [{"key": "/library/parts/%d/file.%s" % (1000 + album * 100 + track, fmt.lower())}]}],
+    }
+
+
+def jellyfin_track(album, track):
+    title, artist, year, genre, fmt, rate, kbps, accent, tracks = ALBUMS[album]
+    return {
+        "Id": "j%d_%d" % (album, track), "Name": tracks[track][0], "Album": title, "AlbumId": "a%d" % album,
+        "AlbumArtist": artist, "Artists": [artist], "IndexNumber": track + 1, "ParentIndexNumber": 1,
+        "ProductionYear": year, "RunTimeTicks": tracks[track][1] * 10000000, "Genres": [genre],
+        "MediaSources": [{"Container": fmt.lower(), "Bitrate": kbps * 1000,
+                          "MediaStreams": [{"Type": "Audio", "SampleRate": rate}]}],
+    }
+
+
+def main():
+    root, library = sys.argv[1], sys.argv[2]
+    shutil.rmtree(root, ignore_errors=True)
+    # Plex.
+    write(root, "index", {"MediaContainer": {"friendlyName": "Living Room NAS"}})
+    write(root, "library/sections/index",
+          {"MediaContainer": {"Directory": [{"key": "1", "type": "artist", "title": "Music"}]}})
+    write(root, "library/sections/1/all",
+          {"MediaContainer": {"Metadata": [plex_track(a, t) for a in range(len(ALBUMS))
+                                           for t in range(len(ALBUMS[a][8]))]}})
+    write(root, "playlists/index", {"MediaContainer": {"Metadata": [
+        {"ratingKey": "900", "title": "Deep Focus", "leafCount": len(DEEP_FOCUS)}]}})
+    write(root, "playlists/900/items",
+          {"MediaContainer": {"Metadata": [plex_track(a, t) for a, t in DEEP_FOCUS]}})
+    for album, (title, artist, *_rest) in enumerate(ALBUMS):
+        cover = os.path.join(library, safe(artist), safe(title), "cover.png")
+        target = os.path.join(root, "library/metadata/%d/thumb" % (100 + album))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy(cover, target)
+        shutil.copy(cover + ".accent", target + ".accent")
+        jelly = os.path.join(root, "Items/a%d/Images/Primary" % album)
+        os.makedirs(os.path.dirname(jelly), exist_ok=True)
+        shutil.copy(cover, jelly)
+        shutil.copy(cover + ".accent", jelly + ".accent")
+    # Jellyfin.
+    write(root, "System/Info/Public", {"ServerName": "Media PC"})
+    write(root, "Users/Me", {"Id": "u1", "Name": "demo"})
+    write(root, "Users/u1/Items__IncludeItemTypes_Audio_Recursive_true_Fields_MediaSources_Genres",
+          {"Items": [jellyfin_track(a, t) for a in JELLYFIN_ALBUMS for t in range(len(ALBUMS[a][8]))]})
+    write(root, "Users/u1/Items__IncludeItemTypes_Playlist_Recursive_true",
+          {"Items": [{"Id": "p1", "Name": "Late Night Drive", "MediaType": "Audio"}]})
+    write(root, "Playlists/p1/Items__UserId_u1", {"Items": [jellyfin_track(a, t) for a, t in LATE_NIGHT]})
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,530 @@
+// What Lur knows about music: tracks and albums from every source in one library, and the playlists made of them.
+// Records are kept in flat vectors and refer to each other by index, which is rebuilt whenever the library changes
+// (`Library.index`), so drawing a frame never searches by text.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+
+// Where a track comes from. Local files are read from the music folder; Plex and Jellyfin stream from a server;
+// Spotify is browsed only (it does not let other apps play its audio).
+[enum]
+SourceKind {
+  local
+  plex
+  jellyfin
+  spotify
+}
+
+[String effects(heap_alloc)]
+source_badge([SourceKind] source) {
+  [mut] name{stringFrom("LOCAL")}
+  if(source == SourceKind.plex) {
+    name = stringFrom("PLEX")
+  }
+  if(source == SourceKind.jellyfin) {
+    name = stringFrom("JELLYFIN")
+  }
+  if(source == SourceKind.spotify) {
+    name = stringFrom("SPOTIFY")
+  }
+  return(name)
+}
+
+[String effects(heap_alloc)]
+source_name([SourceKind] source) {
+  [mut] name{stringFrom("Local")}
+  if(source == SourceKind.plex) {
+    name = stringFrom("Plex")
+  }
+  if(source == SourceKind.jellyfin) {
+    name = stringFrom("Jellyfin")
+  }
+  if(source == SourceKind.spotify) {
+    name = stringFrom("Spotify")
+  }
+  return(name)
+}
+
+[i32 effects(none)]
+source_code([SourceKind] source) {
+  [mut] code{0}
+  if(source == SourceKind.plex) {
+    code = 1
+  }
+  if(source == SourceKind.jellyfin) {
+    code = 2
+  }
+  if(source == SourceKind.spotify) {
+    code = 3
+  }
+  return(code)
+}
+
+[SourceKind effects(none)]
+source_of_code([i32] code) {
+  [mut] source{SourceKind.local}
+  if(code == 1) {
+    source = SourceKind.plex
+  }
+  if(code == 2) {
+    source = SourceKind.jellyfin
+  }
+  if(code == 3) {
+    source = SourceKind.spotify
+  }
+  return(source)
+}
+
+[struct]
+Track() {
+  // Unique in the library: the source's code, ':' and the source's own id (a path, a rating key).
+  [String mut] key{String{}}
+  [SourceKind mut] source{SourceKind.local}
+  // What the player opens: a file path or a stream URL.
+  [String mut] location{String{}}
+  [String mut] title{String{}}
+  [String mut] artist{String{}}
+  [String mut] album{String{}}
+  [String mut] albumArtist{String{}}
+  [i32 mut] year{0}
+  [String mut] genre{String{}}
+  [i32 mut] number{0}
+  [i32 mut] count{0}
+  [i32 mut] disc{0}
+  [f64 mut] duration{0.0f64}
+  [String mut] format{String{}}
+  [i32 mut] sampleRate{0}
+  [i32 mut] bitrate{0}
+  // The server converts it on the way (Plex, Jellyfin) instead of sending the file as it is.
+  [bool mut] transcode{false}
+  // Where the cover of its album may be found: a file, or a URL to download.
+  [String mut] artLocation{String{}}
+  // Filled by `Library.index`.
+  [i32 mut] albumIndex{-1}
+}
+
+[struct]
+Album() {
+  // The source's code, ':', artist and title, lowercased.
+  [String mut] key{String{}}
+  [SourceKind mut] source{SourceKind.local}
+  [String mut] title{String{}}
+  [String mut] artist{String{}}
+  [i32 mut] year{0}
+  [String mut] genre{String{}}
+  [String mut] artLocation{String{}}
+  // The cover once loaded (an image handle, 0 for none) and its accent colour.
+  [u64 mut] image{0}
+  [bool mut] imageTried{false}
+  [bool mut] imagePending{false}
+  [u64 mut] accent{0x8e94a0ffu64}
+  // Its tracks: positions [first, first + count) of `Library.albumTracks`.
+  [i32 mut] first{0}
+  [i32 mut] count{0}
+  [f64 mut] duration{0.0f64}
+}
+
+// One entry of a playlist: a single track, or a whole album shown as one row that opens.
+[struct]
+PlaylistEntry() {
+  [String mut] playlist{String{}}
+  [bool mut] isAlbum{false}
+  // A track's or an album's key.
+  [String mut] ref{String{}}
+  // Where `ref` points in the library now, -1 when it is not there (a source that is off or offline).
+  [i32 mut] index{-1}
+}
+
+[struct]
+Playlist() {
+  [String mut] id{String{}}
+  [String mut] name{String{}}
+  // Which source keeps it: local playlists are Lur's own; the others mirror the server's.
+  [SourceKind mut] source{SourceKind.local}
+  [String mut] remoteId{String{}}
+  // The track keys of a server playlist, filled when the server answers.
+  [bool mut] loaded{true}
+}
+
+// A copy of a text kept in a struct field (the `+` of texts takes values, not fields).
+[String effects(heap_alloc)]
+own([String] text) {
+  return(text.view().toOwned())
+}
+
+// What is left of `value` after dividing by `by` (the language has no remainder operator).
+[i32 effects(none)]
+remainder([i32] value, [i32] by) {
+  return(value - (value / by) * by)
+}
+
+// The byte that separates the fields of a record (ASCII unit separator, 31).
+[String effects(heap_alloc)]
+unit_separator() {
+  [mut] text{String{}}
+  text.pushByte(31)
+  return(text)
+}
+
+// The record of ps_ui_media_tags, field by field.
+[String effects(heap_alloc)]
+record_field([StringView] record, [i32] index) {
+  return(record.splitPart(unit_separator().view(), index).toOwned())
+}
+
+[i32 effects(heap_alloc)]
+record_number([StringView] record, [i32] index) {
+  [String] text{record_field(record, index)}
+  return(convert<i32>(text.view().trim().parseI64Or(0)))
+}
+
+[f64 effects(heap_alloc)]
+record_seconds([StringView] record, [i32] index) {
+  [String] text{record_field(record, index)}
+  return(text.view().trim().parseF64Or(0.0f64))
+}
+
+// The text sorting goes by: lowercase, with a leading "The " left out (as Plex sorts).
+[String effects(heap_alloc)]
+sort_key([StringView] text) {
+  [mut] lower{text.trim().toAsciiLower()}
+  if(lower.view().startsWith(stringFrom("the ").view())) {
+    lower = lower.view().slice(4, lower.count()).toOwned()
+  }
+  return(lower)
+}
+
+// The letter of the A-Z filter a name files under: 1 to 26 for A to Z, 0 for anything else ('#').
+[i32 effects(heap_alloc)]
+letter_index([StringView] text) {
+  [String] key{sort_key(text)}
+  [mut] index{0}
+  if(key.count() > 0) {
+    [i32] first{convert<i32>(key.byteAt(0))}
+    if(first >= 97 && first <= 122) {
+      index = first - 96
+    }
+  }
+  return(index)
+}
+
+// mm:ss, or h:mm:ss for an hour or more.
+[String effects(heap_alloc)]
+clock_text([f64] seconds) {
+  [mut] whole{0}
+  if(seconds > 0.0f64) {
+    whole = convert<i32>(seconds)
+  }
+  [i32] hours{whole / 3600}
+  [i32] minutes{(remainder(whole, 3600)) / 60}
+  [i32] rest{remainder(whole, 60)}
+  [mut] out{String{}}
+  if(hours > 0) {
+    out = stringFromI32(hours)
+    out.append(":")
+  }
+  if(minutes < 10) {
+    out.append("0")
+  }
+  out = out + stringFromI32(minutes)
+  out.append(":")
+  if(rest < 10) {
+    out.append("0")
+  }
+  out = out + stringFromI32(rest)
+  return(out)
+}
+
+// "1,024" for 1024.
+[String effects(heap_alloc)]
+grouped_number([i32] value) {
+  [String] digits{stringFromI32(value)}
+  [mut] out{String{}}
+  [i32] count{digits.count()}
+  for([i32 mut] i{0}; i < count; ++i) {
+    if(i > 0 && remainder(count - i, 3) == 0) {
+      out.append(",")
+    }
+    out.pushByte(digits.byteAt(i))
+  }
+  return(out)
+}
+
+// Two digits: "07".
+[String effects(heap_alloc)]
+two_digits([i32] value) {
+  [mut] out{String{}}
+  if(value < 10) {
+    out.append("0")
+  }
+  out = out + stringFromI32(value)
+  return(out)
+}
+
+[struct]
+Library() {
+  [vector<Track> mut] tracks{vector<Track>()}
+  [vector<Album> mut] albums{vector<Album>()}
+  // Track indices grouped by album, each album's in disc and track order.
+  [vector<i32> mut] albumTracks{vector<i32>()}
+  // Album indices sorted by title, and the artists' names sorted, per source (`sortedAlbums` holds every album; the
+  // views filter by source).
+  [vector<i32> mut] sortedAlbums{vector<i32>()}
+  [vector<String> mut] artists{vector<String>()}
+  [vector<i32> mut] artistSources{vector<i32>()}
+
+  [i32 effects(heap_alloc)]
+  findTrack([StringView] key) {
+    [mut] found{-1}
+    for([i32 mut] i{0}; i < this.tracks.count() && found < 0; ++i) {
+      if(this.tracks[i].key.view().equals(key)) {
+        found = i
+      }
+    }
+    return(found)
+  }
+
+  [i32 effects(heap_alloc)]
+  findAlbum([StringView] key) {
+    [mut] found{-1}
+    for([i32 mut] i{0}; i < this.albums.count() && found < 0; ++i) {
+      if(this.albums[i].key.view().equals(key)) {
+        found = i
+      }
+    }
+    return(found)
+  }
+
+  // Adds a track, or replaces the one with the same key.
+  [mut effects(heap_alloc)]
+  addTrack([Track copy] track) {
+    [i32] at{this.findTrack(track.key.view())}
+    if(at >= 0) {
+      this.tracks[at] = track
+    } else {
+      this.tracks.push(track)
+    }
+  }
+
+  // Forgets every track of `source`.
+  [mut effects(heap_alloc)]
+  dropSource([SourceKind] source) {
+    [vector<Track> mut] kept{vector<Track>()}
+    for([i32 mut] i{0}; i < this.tracks.count(); ++i) {
+      if(this.tracks[i].source != source) {
+        kept.push(this.tracks[i])
+      }
+    }
+    this.tracks = kept
+  }
+
+  [i32 effects(heap_alloc)]
+  trackOf([i32] album, [i32] position) {
+    return(this.albumTracks[this.albums[album].first + position])
+  }
+
+  // Builds the albums, the album order of the tracks, and the sorted views, from `tracks`.
+  [mut effects(heap_alloc)]
+  index() {
+    [vector<Album> mut] old{this.albums}
+    this.albums = vector<Album>()
+    for([i32 mut] i{0}; i < this.tracks.count(); ++i) {
+      [mut] key{stringFromI32(source_code(this.tracks[i].source))}
+      key.append(":")
+      [mut] artist{this.tracks[i].albumArtist}
+      if(artist.count() == 0) {
+        artist = this.tracks[i].artist
+      }
+      [String] artistKey{artist.view().toAsciiLower()}
+      [String] albumKey{this.tracks[i].album.view().toAsciiLower()}
+      key = key + artistKey
+      key.append("/")
+      key = key + albumKey
+      [mut] at{this.findAlbum(key.view())}
+      if(at < 0) {
+        [mut] album{Album{}}
+        album.key = key
+        album.source = this.tracks[i].source
+        album.title = this.tracks[i].album
+        album.artist = artist
+        album.year = this.tracks[i].year
+        album.genre = this.tracks[i].genre
+        album.artLocation = this.tracks[i].artLocation
+        // Keep a cover that was already loaded.
+        for([i32 mut] o{0}; o < old.count(); ++o) {
+          if(old[o].key.view().equals(key.view())) {
+            album.image = old[o].image
+            album.imageTried = old[o].imageTried
+            album.accent = old[o].accent
+          }
+        }
+        this.albums.push(album)
+        at = this.albums.count() - 1
+      }
+      this.tracks[i].albumIndex = at
+      this.albums[at].count = this.albums[at].count + 1
+      this.albums[at].duration = this.albums[at].duration + this.tracks[i].duration
+    }
+    // Counting sort of the tracks by album, then insertion sort inside each album by disc and number.
+    [mut] first{0}
+    for([i32 mut] a{0}; a < this.albums.count(); ++a) {
+      this.albums[a].first = first
+      first = first + this.albums[a].count
+    }
+    this.albumTracks = vector<i32>()
+    for([i32 mut] i{0}; i < this.tracks.count(); ++i) {
+      this.albumTracks.push(0)
+    }
+    [vector<i32> mut] filled{vector<i32>()}
+    for([i32 mut] a{0}; a < this.albums.count(); ++a) {
+      filled.push(0)
+    }
+    for([i32 mut] i{0}; i < this.tracks.count(); ++i) {
+      [i32] a{this.tracks[i].albumIndex}
+      this.albumTracks[this.albums[a].first + filled[a]] = i
+      filled[a] = filled[a] + 1
+    }
+    for([i32 mut] a{0}; a < this.albums.count(); ++a) {
+      [i32] start{this.albums[a].first}
+      for([i32 mut] j{1}; j < this.albums[a].count; ++j) {
+        [mut] k{j}
+        while(k > 0 && this.trackOrder(this.albumTracks[start + k]) < this.trackOrder(this.albumTracks[start + k - 1])) {
+          [i32] swap{this.albumTracks[start + k]}
+          this.albumTracks[start + k] = this.albumTracks[start + k - 1]
+          this.albumTracks[start + k - 1] = swap
+          k = k - 1
+        }
+      }
+    }
+    this.sortAlbums()
+    this.collectArtists()
+  }
+
+  [i32 effects(none)]
+  trackOrder([i32] track) {
+    return(this.tracks[track].disc * 1000 + this.tracks[track].number)
+  }
+
+  // Albums by title (a merge sort: libraries hold thousands).
+  [mut effects(heap_alloc)]
+  sortAlbums() {
+    [vector<String> mut] keys{vector<String>()}
+    [vector<i32> mut] order{vector<i32>()}
+    for([i32 mut] a{0}; a < this.albums.count(); ++a) {
+      [mut] key{sort_key(this.albums[a].title.view())}
+      key = key + unit_separator()
+      key = key + sort_key(this.albums[a].artist.view())
+      keys.push(key)
+      order.push(a)
+    }
+    this.sortedAlbums = sort_by_keys(order, keys)
+  }
+
+  [mut effects(heap_alloc)]
+  collectArtists() {
+    [vector<String> mut] names{vector<String>()}
+    [vector<i32> mut] sources{vector<i32>()}
+    [vector<String> mut] keys{vector<String>()}
+    for([i32 mut] a{0}; a < this.albums.count(); ++a) {
+      [mut] seen{false}
+      for([i32 mut] n{0}; n < names.count() && !seen; ++n) {
+        if(sources[n] == source_code(this.albums[a].source) && names[n].view().equalsIgnoreAsciiCase(this.albums[a].artist.view())) {
+          seen = true
+        }
+      }
+      if(!seen) {
+        names.push(this.albums[a].artist)
+        sources.push(source_code(this.albums[a].source))
+        keys.push(sort_key(this.albums[a].artist.view()))
+      }
+    }
+    [vector<i32> mut] order{vector<i32>()}
+    for([i32 mut] n{0}; n < names.count(); ++n) {
+      order.push(n)
+    }
+    [vector<i32>] sorted{sort_by_keys(order, keys)}
+    this.artists = vector<String>()
+    this.artistSources = vector<i32>()
+    for([i32 mut] n{0}; n < sorted.count(); ++n) {
+      this.artists.push(names[sorted[n]])
+      this.artistSources.push(sources[sorted[n]])
+    }
+  }
+}
+
+// `order` (indices into `keys`) sorted by their keys, stably.
+[vector<i32> effects(heap_alloc)]
+sort_by_keys([vector<i32>] order, [vector<String>] keys) {
+  [mut] items{order}
+  [mut] scratch{order}
+  [mut] width{1}
+  [i32] count{items.count()}
+  while(width < count) {
+    [mut] left{0}
+    while(left < count) {
+      [mut] middle{left + width}
+      if(middle > count) {
+        middle = count
+      }
+      [mut] right{left + width * 2}
+      if(right > count) {
+        right = count
+      }
+      [mut] i{left}
+      [mut] j{middle}
+      [mut] k{left}
+      while(k < right) {
+        [mut] takeLeft{i < middle}
+        if(takeLeft && j < right) {
+          takeLeft = keys[items[i]].view().compare(keys[items[j]].view()) <= 0
+        }
+        if(takeLeft) {
+          scratch[k] = items[i]
+          i = i + 1
+        } else {
+          scratch[k] = items[j]
+          j = j + 1
+        }
+        k = k + 1
+      }
+      left = right
+    }
+    for([i32 mut] c{0}; c < count; ++c) {
+      items[c] = scratch[c]
+    }
+    width = width * 2
+  }
+  return(items)
+}
+
+// A track from a record of ps_ui_media_tags (a local file).
+[Track effects(heap_alloc)]
+track_from_record([StringView] record) {
+  [mut] track{Track{}}
+  [String] path{record_field(record, 0)}
+  track.key = stringFrom("0:") + path
+  track.source = SourceKind.local
+  track.location = path
+  track.title = record_field(record, 1)
+  track.artist = record_field(record, 2)
+  track.album = record_field(record, 3)
+  track.albumArtist = record_field(record, 4)
+  track.year = record_number(record, 5)
+  track.genre = record_field(record, 6)
+  track.number = record_number(record, 7)
+  track.count = record_number(record, 8)
+  track.disc = record_number(record, 9)
+  track.duration = record_seconds(record, 10)
+  track.format = record_field(record, 11)
+  track.sampleRate = record_number(record, 12)
+  track.bitrate = record_number(record, 13)
+  // The cover next to the file; ps_ui_media_artwork fills it in when the file carries one.
+  [StringView] full{path.view()}
+  [i32] slash{full.lastIndexOf(stringFrom("/").view())}
+  if(slash >= 0) {
+    track.artLocation = full.slice(0, slash).toOwned()
+    track.artLocation.append("/cover.png")
+  }
+  return(track)
+}

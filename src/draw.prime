@@ -1,0 +1,329 @@
+// Lur's look: the colours of the design and the pieces every part of the window is drawn from (bevelled buttons,
+// sunken wells, the toggle buttons, spaced capitals, text that ends in an ellipsis when it does not fit).
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/canvas/*
+
+[u64 effects(none)]
+window_grey() {
+  return(0x2b2d34ffu64)
+}
+
+[u64 effects(none)]
+well_black() {
+  return(0x0a0c0fffu64)
+}
+
+[u64 effects(none)]
+lcd_black() {
+  return(0x050806ffu64)
+}
+
+[u64 effects(none)]
+text_bright() {
+  return(0xeceef2ffu64)
+}
+
+[u64 effects(none)]
+text_normal() {
+  return(0xb4b9c3ffu64)
+}
+
+[u64 effects(none)]
+text_dim() {
+  return(0x8e94a0ffu64)
+}
+
+[u64 effects(none)]
+edge_dark() {
+  return(0x15161affu64)
+}
+
+[u64 effects(none)]
+edge_light() {
+  return(0x5a5e6affu64)
+}
+
+[u64 effects(none)]
+popup_black() {
+  return(0x1b1d22ffu64)
+}
+
+[u64 effects(none)]
+popup_edge() {
+  return(0x3a3d46ffu64)
+}
+
+// `color` with its alpha replaced by `alpha` (0 to 1).
+[u64 effects(none)]
+with_alpha([u64] color, [f64] alpha) {
+  [mut] a{alpha}
+  if(a < 0.0f64) {
+    a = 0.0f64
+  }
+  if(a > 1.0f64) {
+    a = 1.0f64
+  }
+  return((color & 0xffffff00u64) | convert<u64>(a * 255.0f64 + 0.5f64))
+}
+
+[f64 effects(none)]
+channel([u64] color, [i32] shift) {
+  return(convert<f64>((color >> convert<u64>(shift)) & 0xff))
+}
+
+[u64 effects(none)]
+rgb_color([f64] r, [f64] g, [f64] b) {
+  [u64] red{convert<u64>(limit(r, 0.0f64, 255.0f64) + 0.5f64)}
+  [u64] green{convert<u64>(limit(g, 0.0f64, 255.0f64) + 0.5f64)}
+  [u64] blue{convert<u64>(limit(b, 0.0f64, 255.0f64) + 0.5f64)}
+  return((red << 24) | (green << 16) | (blue << 8) | 0xff)
+}
+
+// The colour `t` of the way from `a` to `b`.
+[u64 effects(none)]
+mix_color([u64] a, [u64] b, [f64] t) {
+  return(rgb_color(channel(a, 24) + (channel(b, 24) - channel(a, 24)) * t,
+                   channel(a, 16) + (channel(b, 16) - channel(a, 16)) * t,
+                   channel(a, 8) + (channel(b, 8) - channel(a, 8)) * t))
+}
+
+// The readouts are the album colour lightened 40%, so the player stays in one hue family.
+[u64 effects(none)]
+lcd_of([u64] accent) {
+  return(mix_color(accent, 0xffffffffu64, 0.4f64))
+}
+
+[bool effects(none)]
+inside([f64] px, [f64] py, [f64] x, [f64] y, [f64] width, [f64] height) {
+  return(px >= x && px < x + width && py >= y && py < y + height)
+}
+
+// Math for struct methods, where a bare `min` or `sin` names a member of the struct (PrimeStruct TODO-8003).
+[f64 effects(none)]
+least([f64] a, [f64] b) {
+  return(min(a, b))
+}
+
+[f64 effects(none)]
+most([f64] a, [f64] b) {
+  return(max(a, b))
+}
+
+[i32 effects(none)]
+least_i32([i32] a, [i32] b) {
+  return(min(a, b))
+}
+
+[i32 effects(none)]
+most_i32([i32] a, [i32] b) {
+  return(max(a, b))
+}
+
+[f64 effects(none)]
+absolute([f64] value) {
+  return(abs(value))
+}
+
+[f64 effects(none)]
+sine([f64] value) {
+  return(sin(value))
+}
+
+[f64 effects(none)]
+round_down([f64] value) {
+  return(floor(value))
+}
+
+// `value` kept between `low` and `high`.
+[f64 effects(none)]
+limit([f64] value, [f64] low, [f64] high) {
+  if(value < low) {
+    return(low)
+  }
+  if(value > high) {
+    return(high)
+  }
+  return(value)
+}
+
+[f64 effects(none)]
+clamp_unit([f64] value) {
+  return(limit(value, 0.0f64, 1.0f64))
+}
+
+[struct]
+Painter() {
+  [Canvas mut] canvas{Canvas{}}
+
+  [effects(none)]
+  rect([f64] x, [f64] y, [f64] width, [f64] height, [u64] color) {
+    this.canvas.fillRect(x, y, width, height, 0.0f64, color)
+  }
+
+  [effects(none)]
+  round([f64] x, [f64] y, [f64] width, [f64] height, [f64] radius, [u64] color) {
+    this.canvas.fillRect(x, y, width, height, radius, color)
+  }
+
+  [effects(none)]
+  frame([f64] x, [f64] y, [f64] width, [f64] height, [u64] color) {
+    this.canvas.strokeRect(x + 0.5f64, y + 0.5f64, width - 1.0f64, height - 1.0f64, 0.0f64, 1.0f64, color)
+  }
+
+  // A 1-point edge lit from the top left: `top` on the top and left sides, `bottom` on the others.
+  [effects(none)]
+  bevel([f64] x, [f64] y, [f64] width, [f64] height, [u64] top, [u64] bottom) {
+    this.canvas.fillRect(x, y, width, 1.0f64, 0.0f64, top)
+    this.canvas.fillRect(x, y, 1.0f64, height, 0.0f64, top)
+    this.canvas.fillRect(x, y + height - 1.0f64, width, 1.0f64, 0.0f64, bottom)
+    this.canvas.fillRect(x + width - 1.0f64, y, 1.0f64, height, 0.0f64, bottom)
+  }
+
+  // A sunken well: dark fill, dark edge on top and left, light edge on the bottom and right.
+  [effects(none)]
+  well([f64] x, [f64] y, [f64] width, [f64] height, [u64] fill) {
+    this.canvas.fillRect(x, y, width, height, 0.0f64, fill)
+    this.bevel(x, y, width, height, edge_dark(), edge_light())
+  }
+
+  // A raised button face, pressed in while `down`.
+  [effects(none)]
+  button([f64] x, [f64] y, [f64] width, [f64] height, [bool] down) {
+    if(down) {
+      this.canvas.fillRect(x, y, width, height, 0.0f64, 0x24262cffu64)
+      this.bevel(x, y, width, height, edge_dark(), edge_light())
+    } else {
+      this.canvas.gradient(x, y, width, height, 0.0f64, 0x41444effu64, 0x2c2e35ffu64, true)
+      this.bevel(x, y, width, height, 0x5f636fffu64, edge_dark())
+    }
+  }
+
+  [effects(none)]
+  text([f64] x, [f64] y, [f64] size, [i32] weight, [u64] color, [String] text) {
+    this.canvas.text(x, y, size, weight, color, TextAlign.left, text)
+  }
+
+  [effects(none)]
+  textCentered([f64] x, [f64] y, [f64] size, [i32] weight, [u64] color, [String] text) {
+    this.canvas.text(x, y, size, weight, color, TextAlign.center, text)
+  }
+
+  [effects(none)]
+  textRight([f64] x, [f64] y, [f64] size, [i32] weight, [u64] color, [String] text) {
+    this.canvas.text(x, y, size, weight, color, TextAlign.right, text)
+  }
+
+  [f64 effects(none)]
+  width([f64] size, [i32] weight, [String] text) {
+    return(this.canvas.textWidth(size, weight, text))
+  }
+
+  // `text` cut to fit `limit` points, ending in an ellipsis when it was cut.
+  [String effects(heap_alloc)]
+  fit([String copy] text, [f64] size, [i32] weight, [f64] limit) {
+    if(this.canvas.textWidth(size, weight, text) <= limit) {
+      return(text)
+    }
+    [StringView] view{text.view()}
+    [mut] low{0}
+    [mut] high{view.count()}
+    while(high - low > 1) {
+      [mut] middle{(low + high) / 2}
+      while(middle > low && !view.isBoundary(middle)) {
+        middle = middle - 1
+      }
+      if(middle <= low) {
+        high = low + 1
+      } else {
+        [mut] tried{view.slice(0, middle).toOwned()}
+        tried.append("…")
+        if(this.canvas.textWidth(size, weight, tried) <= limit) {
+          low = middle
+        } else {
+          high = middle
+        }
+      }
+    }
+    while(low > 0 && !view.isBoundary(low)) {
+      low = low - 1
+    }
+    [mut] out{view.slice(0, low).trimEnd().toOwned()}
+    out.append("…")
+    return(out)
+  }
+
+  // Capitals with the design's letter spacing (`spacing` points between letters). Returns the width.
+  [f64 effects(heap_alloc)]
+  spacedWidth([f64] size, [i32] weight, [String] text, [f64] spacing) {
+    return(this.canvas.trackedWidth(size, weight, spacing, text))
+  }
+
+  [f64 effects(heap_alloc)]
+  spaced([f64] x, [f64] y, [f64] size, [i32] weight, [u64] color, [String] text, [f64] spacing) {
+    this.canvas.trackedText(x, y, size, weight, color, TextAlign.left, spacing, text)
+    return(this.canvas.trackedWidth(size, weight, spacing, text))
+  }
+
+  // A small uppercase label (10 points, semibold, 0.06 em apart).
+  [f64 effects(heap_alloc)]
+  label([f64] x, [f64] y, [u64] color, [String] text) {
+    return(this.spaced(x, y, 10.0f64, 600, color, text, 0.6f64))
+  }
+
+  [f64 effects(heap_alloc)]
+  labelWidth([String] text) {
+    return(this.spacedWidth(10.0f64, 600, text, 0.6f64))
+  }
+
+  // A caret pointing right (closed) or down (open), 10 points square at (x, y).
+  [effects(none)]
+  disclosure([f64] x, [f64] y, [bool] open, [u64] color) {
+    if(open) {
+      this.canvas.triangle(x + 1.5f64, y + 3.0f64, x + 8.5f64, y + 3.0f64, x + 5.0f64, y + 7.5f64, color)
+    } else {
+      this.canvas.triangle(x + 3.0f64, y + 1.5f64, x + 7.5f64, y + 5.0f64, x + 3.0f64, y + 8.5f64, color)
+    }
+  }
+
+  // A chevron of two lines, pointing down (or up), 9 points wide, centred on (cx, cy).
+  [effects(none)]
+  chevron([f64] cx, [f64] cy, [bool] up, [u64] color, [f64] lineWidth) {
+    if(up) {
+      this.canvas.line(cx - 3.0f64, cy + 1.5f64, cx, cy - 1.5f64, lineWidth, color)
+      this.canvas.line(cx, cy - 1.5f64, cx + 3.0f64, cy + 1.5f64, lineWidth, color)
+    } else {
+      this.canvas.line(cx - 3.0f64, cy - 1.5f64, cx, cy + 1.5f64, lineWidth, color)
+      this.canvas.line(cx, cy + 1.5f64, cx + 3.0f64, cy - 1.5f64, lineWidth, color)
+    }
+  }
+
+  // A dot of 6 points: filled, or a ring.
+  [effects(none)]
+  dot([f64] cx, [f64] cy, [u64] fill, [u64] ring) {
+    this.canvas.fillCircle(cx, cy, 3.0f64, ring)
+    this.canvas.fillCircle(cx, cy, 2.0f64, fill)
+  }
+
+  // A record: grooves, a label in `accent`, a spindle hole, and a highlight that turns with `angle`.
+  [effects(none)]
+  vinyl([f64] cx, [f64] cy, [f64] radius, [u64] accent, [f64] angle) {
+    this.canvas.fillCircle(cx, cy, radius, 0x151515ffu64)
+    [mut] r{radius - 1.5f64}
+    while(r > radius * 0.32f64) {
+      this.canvas.strokeCircle(cx, cy, r, 0.5f64, 0x262626ffu64)
+      r = r - 1.5f64
+    }
+    this.canvas.pushTransform(cx, cy, angle)
+    this.canvas.triangle(0.0f64, 0.0f64, radius * 0.95f64, -radius * 0.3f64, radius * 0.95f64, radius * 0.3f64, 0xffffff26u64)
+    this.canvas.triangle(0.0f64, 0.0f64, -radius * 0.95f64, -radius * 0.2f64, -radius * 0.95f64, radius * 0.2f64, 0xffffff14u64)
+    this.canvas.fillCircle(0.0f64, 0.0f64, radius * 0.3f64, 0x0d0d0dffu64)
+    this.canvas.fillCircle(0.0f64, 0.0f64, radius * 0.27f64, accent)
+    this.canvas.fillCircle(0.0f64, -radius * 0.12f64, radius * 0.04f64, 0x0000008cu64)
+    this.canvas.pop()
+    this.canvas.fillCircle(cx, cy, radius * 0.05f64, 0x050505ffu64)
+  }
+}

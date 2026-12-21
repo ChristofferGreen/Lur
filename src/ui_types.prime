@@ -1,0 +1,134 @@
+// The pieces of Lur's screen state that are not music: what a click on a spot does, the rows the playlist and the
+// sources panel show this frame, and the state of each source.
+
+import /std/collections/*
+import /std/text/*
+
+// What a spot of the window does when it is pressed. A frame records its spots as it draws them (`Hit`), and a press
+// goes to the last one drawn under the pointer, so whatever is drawn on top takes the click.
+[enum]
+HitKind {
+  none
+  titlebar
+  previous
+  play
+  pause
+  stop
+  next
+  shuffle
+  repeatToggle
+  playlistToggle
+  seek
+  volume
+  art
+  vizPrevious
+  vizNext
+  pickerButton
+  pickerTile
+  pickerOutside
+  filterField
+  menuButton
+  menuItem
+  menuOutside
+  listRow
+  listAlbumToggle
+  listWell
+  renameField
+  divider
+  hideSources
+  showSources
+  sourceToggle
+  sourceHeader
+  serverRow
+  navWell
+  navPlaylistsToggle
+  navPlaylist
+  navAlbumsToggle
+  navAlbums
+  navArtistsToggle
+  navArtists
+  navLetter
+  navAlbum
+  navAlbumToggle
+  navArtist
+  navArtistToggle
+  navTrack
+  retry
+}
+
+[struct]
+Hit() {
+  [f64 mut] x{0.0f64}
+  [f64 mut] y{0.0f64}
+  [f64 mut] width{0.0f64}
+  [f64 mut] height{0.0f64}
+  [HitKind mut] kind{HitKind.none}
+  // What the spot is about: a row, a playlist, a source section, a letter.
+  [i32 mut] index{0}
+  [i32 mut] extra{0}
+  [String mut] key{String{}}
+}
+
+// A row of the playlist under the player, as drawn this frame.
+[struct]
+ListRow() {
+  [bool mut] isAlbum{false}
+  // The playlist entry it shows, and the library track (a track row) or album (an album row).
+  [i32 mut] entry{-1}
+  [i32 mut] track{-1}
+  [i32 mut] album{-1}
+  // Its position in the playlist's flat track list (an album row: its first track's).
+  [i32 mut] flat{0}
+  // A track of an open album row, shown indented under it.
+  [bool mut] nested{false}
+  [i32 mut] number{0}
+}
+
+// What can be dragged from the sources panel into the playlist.
+[enum]
+DragKind {
+  none
+  track
+  album
+  artist
+  playlist
+}
+
+[enum]
+SourceStatus {
+  off
+  connecting
+  connected
+  offline
+}
+
+// One source of music and how it is doing.
+[struct]
+SourceState() {
+  [bool mut] on{false}
+  [SourceStatus mut] status{SourceStatus.off}
+  // The server or account it reads, as the header names it ("Living Room NAS", "On this Mac").
+  [String mut] server{String{}}
+  [String mut] serverMeta{String{}}
+  // Why it is offline, for the message under the header.
+  [String mut] problem{String{}}
+  // The open parts of its tree in the sources panel.
+  [bool mut] playlistsOpen{true}
+  [bool mut] albumsOpen{false}
+  [bool mut] artistsOpen{false}
+  [bool mut] menuOpen{false}
+  // The A-Z ranges of its album and artist lists: first and last letter (0 '#', 1 to 26 'A' to 'Z'), -1 for none.
+  [i32 mut] albumFrom{-1}
+  [i32 mut] albumTo{-1}
+  [i32 mut] artistFrom{-1}
+  [i32 mut] artistTo{-1}
+}
+
+// A choice of the playlist menu (the ••• button).
+[enum]
+MenuChoice {
+  newPlaylist
+  rename
+  duplicate
+  delete
+}

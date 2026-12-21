@@ -1,0 +1,137 @@
+// Small text helpers: names from paths and URLs, URL encoding, and the text preferences.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/ui/native/*
+
+// The text without tabs and line breaks (they separate the fields of playlists.tsv).
+[String effects(heap_alloc)]
+one_line([StringView] text) {
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < text.count(); ++i) {
+    [i32] byte{convert<i32>(text.byteAt(i))}
+    if(byte == 9 || byte == 10 || byte == 13) {
+      out.append(" ")
+    } else {
+      out.pushByte(text.byteAt(i))
+    }
+  }
+  return(out)
+}
+
+// The last part of a path: "Music" for "/Users/me/Music".
+[String effects(heap_alloc)]
+folder_name([StringView] path) {
+  [mut] end{path.count()}
+  while(end > 1 && convert<i32>(path.byteAt(end - 1)) == 47) {
+    end = end - 1
+  }
+  [StringView] trimmed{path.slice(0, end)}
+  [i32] slash{trimmed.lastIndexOf(stringFrom("/").view())}
+  if(slash < 0) {
+    return(trimmed.toOwned())
+  }
+  return(trimmed.slice(slash + 1, trimmed.count()).toOwned())
+}
+
+// The host of a URL: "nas.local" for "http://nas.local:32400/".
+[String effects(heap_alloc)]
+host_of([StringView] url) {
+  [mut] start{url.indexOf(stringFrom("://").view())}
+  if(start < 0) {
+    start = 0
+  } else {
+    start = start + 3
+  }
+  [mut] end{start}
+  while(end < url.count() && convert<i32>(url.byteAt(end)) != 47 && convert<i32>(url.byteAt(end)) != 58) {
+    end = end + 1
+  }
+  return(url.slice(start, end).toOwned())
+}
+
+[String effects(heap_alloc)]
+trim_slash([StringView] url) {
+  [mut] end{url.count()}
+  while(end > 0 && convert<i32>(url.byteAt(end - 1)) == 47) {
+    end = end - 1
+  }
+  return(url.slice(0, end).toOwned())
+}
+
+// Percent-encoding of everything but letters, digits and "-._~".
+[String effects(heap_alloc)]
+url_encode([StringView] text) {
+  [String] hex{stringFrom("0123456789ABCDEF")}
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < text.count(); ++i) {
+    [i32] byte{convert<i32>(text.byteAt(i))}
+    [bool] plain{(byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+                 byte == 45 || byte == 46 || byte == 95 || byte == 126}
+    if(plain) {
+      out.pushByte(text.byteAt(i))
+    } else {
+      out.append("%")
+      out.pushByte(hex.byteAt(byte / 16))
+      out.pushByte(hex.byteAt(remainder(byte, 16)))
+    }
+  }
+  return(out)
+}
+
+// The texts of the Settings window, kept as one-item preference lists.
+[String effects(heap_alloc)]
+text_pref_musicFolder() {
+  if(ps_ui_pref_list_count("musicFolder") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("musicFolder", 0))
+}
+
+[String effects(heap_alloc)]
+text_pref_plexUrl() {
+  if(ps_ui_pref_list_count("plexUrl") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("plexUrl", 0))
+}
+
+[String effects(heap_alloc)]
+text_pref_plexToken() {
+  if(ps_ui_pref_list_count("plexToken") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("plexToken", 0))
+}
+
+[String effects(heap_alloc)]
+text_pref_jellyfinUrl() {
+  if(ps_ui_pref_list_count("jellyfinUrl") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("jellyfinUrl", 0))
+}
+
+[String effects(heap_alloc)]
+text_pref_jellyfinKey() {
+  if(ps_ui_pref_list_count("jellyfinKey") == 0) {
+    return(String{})
+  }
+  return(ps_ui_pref_list_get("jellyfinKey", 0))
+}
+
+[effects(heap_alloc)]
+save_text_prefs([String] musicFolder, [String] plexUrl, [String] plexToken, [String] jellyfinUrl,
+                [String] jellyfinKey) {
+  ps_ui_pref_list_clear("musicFolder")
+  ps_ui_pref_list_add("musicFolder", musicFolder)
+  ps_ui_pref_list_clear("plexUrl")
+  ps_ui_pref_list_add("plexUrl", plexUrl)
+  ps_ui_pref_list_clear("plexToken")
+  ps_ui_pref_list_add("plexToken", plexToken)
+  ps_ui_pref_list_clear("jellyfinUrl")
+  ps_ui_pref_list_add("jellyfinUrl", jellyfinUrl)
+  ps_ui_pref_list_clear("jellyfinKey")
+  ps_ui_pref_list_add("jellyfinKey", jellyfinKey)
+}

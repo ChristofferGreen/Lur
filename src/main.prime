@@ -1,0 +1,94 @@
+// Lur: a music player for macOS in the shape of the classic Winamp main window, with large album art, a playlist
+// under it and the music sources under that (local files, Plex and Jellyfin; Spotify is shown, but does not let other
+// apps play its music). Built with PrimeStruct's native UI: the window is one canvas Lur draws itself.
+//
+//   external/PrimeStruct/build-release/primec build .      (see README.md)
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/json/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import<"./model.prime">
+import<"./text.prime">
+import<"./draw.prime">
+import<"./ui_types.prime">
+import<"./app.prime">
+
+// The menu bar: the application menu with Settings, Playlist and Controls menus, and the window menu. The items send
+// the commands `Lur.runCommand` knows.
+[effects(heap_alloc)]
+build_menus() {
+  [u64] app{ps_ui_menu_create("Lur")}
+  ps_ui_menu_add_standard(app, 9)
+  ps_ui_menu_add_separator(app)
+  ps_ui_menu_add_item(app, "Settings…", "cmd+,", 1)
+  ps_ui_menu_add_separator(app)
+  ps_ui_menu_add_standard(app, 10)
+  ps_ui_menu_add_standard(app, 11)
+  ps_ui_menu_add_separator(app)
+  ps_ui_menu_add_standard(app, 8)
+  ps_ui_menu_bar_add_role(app, 1)
+
+  [u64] edit{ps_ui_menu_create("Edit")}
+  ps_ui_menu_add_standard(edit, 3)
+  ps_ui_menu_add_standard(edit, 4)
+  ps_ui_menu_add_standard(edit, 5)
+  ps_ui_menu_add_standard(edit, 6)
+  ps_ui_menu_bar_add(edit)
+
+  [u64] playlist{ps_ui_menu_create("Playlist")}
+  ps_ui_menu_add_item(playlist, "New Playlist", "cmd+n", 2)
+  ps_ui_menu_add_item(playlist, "Rename…", "", 3)
+  ps_ui_menu_add_item(playlist, "Duplicate", "", 4)
+  ps_ui_menu_add_separator(playlist)
+  ps_ui_menu_add_item(playlist, "Delete Playlist", "", 5)
+  ps_ui_menu_add_separator(playlist)
+  ps_ui_menu_add_item(playlist, "Show Playlist", "cmd+l", 12)
+  ps_ui_menu_add_item(playlist, "Reload Sources", "cmd+r", 14)
+  ps_ui_menu_bar_add(playlist)
+
+  [u64] controls{ps_ui_menu_create("Controls")}
+  ps_ui_menu_add_item(controls, "Play / Pause", "cmd+p", 6)
+  ps_ui_menu_add_item(controls, "Stop", "cmd+.", 9)
+  ps_ui_menu_add_item(controls, "Next", "cmd+right", 7)
+  ps_ui_menu_add_item(controls, "Previous", "cmd+left", 8)
+  ps_ui_menu_add_separator(controls)
+  ps_ui_menu_add_item(controls, "Shuffle", "cmd+s", 10)
+  ps_ui_menu_add_item(controls, "Repeat", "cmd+t", 11)
+  ps_ui_menu_add_item(controls, "Next Visualiser", "cmd+v", 13)
+  ps_ui_menu_bar_add(controls)
+
+  [u64] window{ps_ui_menu_create("Window")}
+  ps_ui_menu_add_standard(window, 12)
+  ps_ui_menu_add_standard(window, 13)
+  ps_ui_menu_add_separator(window)
+  ps_ui_menu_add_standard(window, 14)
+  ps_ui_menu_bar_add_role(window, 2)
+}
+
+[int effects(heap_alloc, io_out)]
+main() {
+  if(!ps_ui_init("Lur")) {
+    return(1)
+  }
+  build_menus()
+  [u64] window{ps_ui_window_create("Lur", 550, 900)}
+  ps_ui_window_set_autosave_name(window, "Lur")
+  [mut] lur{Lur{}}
+  lur.start(window)
+  lur.draw()
+  ps_ui_window_show(window)
+  [mut] running{true}
+  while(running) {
+    [UiEvent] event{wait_ui_event()}
+    running = lur.handle(event)
+    lur.draw()
+  }
+  lur.dirty = true
+  lur.saveIfChanged()
+  ps_ui_quit()
+  return(0)
+}

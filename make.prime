@@ -1,0 +1,68 @@
+// Builds Lur with PrimeStruct's build system (external/PrimeStruct/docs/architecture/BuildSystemPlan.md): the program
+// is compiled to C++ by the optimized emitter (`--emit=optexe`) and linked with a native UI backend of PrimeStruct, so
+// the result needs no VM and no compiler at run time.
+//
+//   external/PrimeStruct/build-release/primec build .
+//   external/PrimeStruct/build-release/primec build . --option backend=headless
+//
+// The backend libraries come from a CMake build of the PrimeStruct submodule (see README.md); `build_dir` names that
+// build directory relative to this folder. The executable is `out/lur`.
+import /std/build/*
+
+[String effects(heap_alloc)]
+library_path([String] dir, [string] name) {
+  [String mut] path{dir}
+  path.append("/")
+  path.append(name)
+  return(path)
+}
+
+[Graph effects(heap_alloc)]
+build([Build mut] b) {
+  [String] primestruct{b.option("primestruct", "external/PrimeStruct", "The PrimeStruct checkout (the submodule), relative to this folder")}
+  [String] buildDir{b.option("build_dir", "external/PrimeStruct/build-release", "CMake build directory of PrimeStruct, relative to this folder")}
+  [String] backend{b.option("backend", "appkit", "UI backend to link: appkit (macOS) or headless (renders frames to SVG, for tests)")}
+  [String] extra{b.option("cxx_flag", "", "One more flag for the C++ compiler and linker, such as -stdlib=libc++")}
+
+  [Compiler mut] cc{b.compiler()}
+  cc.emit("optexe")
+  cc.optimize(2)
+  if(!extra.equalsText("")) {
+    cc.linkArg(extra.view())
+  }
+  [bool] headless{backend.equalsText("headless")}
+  if(headless) {
+    [String mut] includeArg{stringFrom("-I")}
+    includeArg = includeArg + primestruct
+    includeArg.append("/runtime/ui/include")
+    cc.linkArg(includeArg.view())
+    cc.linkArg(library_path(buildDir, "libprimec_ui_headless_lib.a").view())
+    cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
+  }
+  if(!headless) {
+    cc.linkArg(library_path(buildDir, "libprimec_ui_appkit_lib.a").view())
+    cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
+    cc.linkArg("-framework")
+    cc.linkArg("AppKit")
+    cc.linkArg("-framework")
+    cc.linkArg("Foundation")
+    cc.linkArg("-framework")
+    cc.linkArg("CoreServices")
+    cc.linkArg("-framework")
+    cc.linkArg("UniformTypeIdentifiers")
+    cc.linkArg("-framework")
+    cc.linkArg("AVFoundation")
+    cc.linkArg("-framework")
+    cc.linkArg("CoreMedia")
+    cc.linkArg("-framework")
+    cc.linkArg("MediaToolbox")
+    cc.linkArg("-framework")
+    cc.linkArg("AudioToolbox")
+    cc.linkArg("-framework")
+    cc.linkArg("Accelerate")
+    cc.linkArg("-framework")
+    cc.linkArg("QuartzCore")
+  }
+  b.executable("lur", cc, "src/main.prime")
+  return(b.graph())
+}

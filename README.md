@@ -1,0 +1,66 @@
+# Lur
+
+A music player for macOS in the shape of the classic Winamp main window: large album art with visualisers, a
+waveform seek bar with a glass handle, a playlist under the player, and your music sources under that. Written in
+[PrimeStruct](https://github.com/ChristofferGreen/PrimeStruct); the whole window is one canvas Lur draws itself
+through PrimeStruct's native UI.
+
+## What it does
+
+- Plays local files (your Music folder, or one you choose), **Plex** and **Jellyfin** servers. Spotify shows up as a
+  source but cannot play here: Spotify does not let other apps play its audio.
+- The player: album art (with Art + spectrum, Art + halo, Oscilloscope and Spectrum analyser visualisers on the hover
+  arrows), title that slides when it is too long, year, format, genre, bitrate, track number and stream type, a
+  volume slider, a waveform seek bar whose handle shows the time and the live spectrum, and Shuffle, Repeat and
+  Playlist toggles. Shuffle draws from a bag: every track once before it refills; Previous walks back.
+- The playlist: one playlist at a time, picked from a grid grouped by source (PLAYLIST · NAME). Entries are tracks or
+  whole albums (album rows open to their tracks). The playing album's record slides out of its sleeve and turns.
+  Filter field; ••• menu with New Playlist (⌘N), Rename, Duplicate and Delete. Double-click or Enter plays, Delete
+  removes, the list follows playback.
+- The sources panel: one section per source with its server and status, and Playlists, Albums and Artists trees with
+  an A–Z range filter. Double-click a track, album or artist to add it to the shown playlist and play it, or drag it
+  into the playlist. Drag the divider to resize; the arrow or a double-click tucks the panel away. The footer switches
+  sources on and off.
+- Settings (⌘,): music folder, Plex server and token, Jellyfin server and API key.
+
+## Building
+
+PrimeStruct is a submodule. Build its compiler and the macOS UI backend once, then build Lur with PrimeStruct's build
+system:
+
+```sh
+git clone --recursive https://github.com/ChristofferGreen/Lur.git && cd Lur
+cmake -S external/PrimeStruct -B external/PrimeStruct/build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build external/PrimeStruct/build-release --target primec primec_ui_appkit_lib primec_ui_highlight_lib
+external/PrimeStruct/build-release/primec build .
+tools/bundle.sh && open out/Lur.app
+```
+
+The submodule follows PrimeStruct's `lur-canvas` branch, which adds the canvas, audio and HTTP parts of the native UI
+that Lur draws and plays with.
+
+Lur stores its playlists in `~/Library/Application Support/lur/playlists.tsv` and its settings in the app's
+preferences.
+
+### Plex and Jellyfin
+
+- **Plex:** the server address (for example `http://192.168.1.10:32400`) and an `X-Plex-Token`
+  ([how to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)).
+  Plex playlists show up read-only; add music to Lur's own playlists.
+- **Jellyfin:** the server address (for example `http://192.168.1.10:8096`) and an API key from the dashboard
+  (Administration → API Keys).
+
+Local servers over plain `http://` need the app to allow local networking; the bundle's `Info.plist` sets
+`NSAllowsLocalNetworking`.
+
+## Looking at it without a Mac
+
+PrimeStruct's headless backend draws every frame as SVG. `tools/render.sh` builds Lur against it and plays a scripted
+session over the demo library in `test/library` (made by `tools/make_demo_library.py`: the twelve invented albums of
+the design, as tag sidecars and covers), writing PNGs to `out/renders`:
+
+```sh
+tools/render.sh
+```
+
+![Lur playing, rendered headless](docs/renders/01-playing.png)
