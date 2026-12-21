@@ -3,7 +3,9 @@
 and Jellyfin server (both on the one address). A request is answered with the fixture file the headless backend of
 PrimeStruct would pick for its URL, and a request for a page of a list (X-Plex-Container-Start and -Size of Plex,
 StartIndex and Limit of Jellyfin) with that part of the list and how long the whole is; a rating sent to the Plex
-stand-in (PUT /:/rate) is remembered until the script ends and shows in its lists; a request for a track's audio (`/library/parts/...` of Plex, `/Audio/.../stream`
+stand-in (PUT /:/rate) is remembered until the script ends and shows in its lists; so is what a player reports of
+its playback (POST /:/timeline, printed line by line): a track reported past its half counts as played once more,
+which is the stand-in's own rule and not a real server's, and /library/metadata/KEY names the count; a request for a track's audio (`/library/parts/...` of Plex, `/Audio/.../stream`
 of Jellyfin) is answered with one of the audio files under AUDIO_DIR, byte ranges included, since the fixtures hold
 no sound.
 
@@ -21,19 +23,8 @@ plexTvLocalPort names the port:
 
     defaults write com.christoffergreen.lur plexTvLocalPort -int PORT
     defaults delete com.christoffergreen.lur plexTvLocalPort
-
-And it stands in for Last.fm (its web service at /2.0/ and its page at /api/auth/, which allows the sign-in when the
-browser opens it), for the demo API account whose key and secret are LASTFM_KEY and LASTFM_SECRET below. It checks
-the signature of every call that needs one, counts the plays it is sent, and says on its output what it was told.
-GET /lastfm-demo/away turns it into a Last.fm that is away for the moment (error 16) and /lastfm-demo/back turns it
-back; /lastfm-demo/expire makes it forget the session, as when the user takes Lur's permission away. Lur asks it
-instead of Last.fm while its preference lastfmLocalPort names the port:
-
-    defaults write com.christoffergreen.lur lastfmLocalPort -int PORT
-    defaults delete com.christoffergreen.lur lastfmLocalPort
 """
 
-import hashlib
 import http.server
 import json
 import os
@@ -94,6 +85,11 @@ PAGING = {"X-Plex-Container-Start": "start", "X-Plex-Container-Size": "size", "S
 LISTS = {}
 # The ratings sent to the Plex stand-in since it started, by a track's ratingKey: what it then says of that track.
 RATINGS = {}
+# What players reported of playback: plays counted since the script began, by ratingKey; the tracks whose current
+# playback has been counted already; and whether reports are refused (/plex-demo/away, until /plex-demo/back).
+PLAYS = {}
+COUNTED = set()
+STATE = {"away": False}
 
 
 def paging_of(target):
@@ -111,14 +107,36 @@ def paging_of(target):
 
 
 def rated(item):
-    """A Plex track as the stand-in says it now: with the rating sent for it since, if one was."""
+    """A Plex track as the stand-in says it now: with the rating sent for it since, if one was, and with the plays
+    counted since."""
     rating = RATINGS.get(item.get("ratingKey"))
-    if rating is None:
+    plays = PLAYS.get(item.get("ratingKey"), 0)
+    if rating is None and not plays:
         return item
-    item = {name: value for name, value in item.items() if name != "userRating"}
-    if rating >= 0:
-        item["userRating"] = rating
+    item = dict(item)
+    if rating is not None:
+        item.pop("userRating", None)
+        if rating >= 0:
+            item["userRating"] = rating
+    if plays:
+        item["viewCount"] = item.get("viewCount", 0) + plays
     return item
+
+
+def plex_tracks(root):
+    """Every Plex track of the fixtures' lists, by ratingKey."""
+    found = {}
+    for base, _dirs, names in os.walk(os.path.join(root, "library", "sections")):
+        for name in names:
+            try:
+                with open(os.path.join(base, name)) as source:
+                    items = json.load(source)["MediaContainer"]["Metadata"]
+            except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+                continue
+            for item in items:
+                if isinstance(item, dict) and "Media" in item and "ratingKey" in item:
+                    found[item["ratingKey"]] = item
+    return found
 
 
 def page_of(file, start, size):
@@ -167,118 +185,13 @@ def audio_files(folder):
     return sorted(found)
 
 
-# The demo account at the stand-in for Last.fm: an API account's key and secret (made up, for this stand-in only),
-# the listener who signs in, and the session the sign-in gets.
-LASTFM_KEY = "0123456789abcdef0123456789abcdef"
-LASTFM_SECRET = "fedcba9876543210fedcba9876543210"
-LASTFM_USER = "demo-listener"
-LASTFM_TOKEN = "demosignintoken"
-LASTFM_SESSION = "demo-session-key"
-LASTFM_PLAYS = 48213
-LASTFM_SIGNED = ("auth.getToken", "auth.getSession", "track.updateNowPlaying", "track.scrobble", "track.love",
-                 "track.unlove")
-LASTFM_PAGE = b"""<!doctype html><meta charset="utf-8"><title>Allow Lur (demo)</title>
-<body style="font: 16px -apple-system, sans-serif; margin: 4em auto; max-width: 28em">
-<h1>Lur may use the demo account</h1><p>This is the stand-in for Last.fm's page. Go back to Lur.</p>"""
-
-
-def lastfm_new():
-    """What the stand-in for Last.fm remembers: whether the sign-in was allowed and the session it gave is good,
-    whether it is away, and what it was sent."""
-    return {"allowed": False, "session": True, "away": False, "scrobbles": [], "loved": set(), "now": None}
-
-
-def lastfm_signature(params, secret):
-    """How Last.fm signs a call: the parameters (but format and callback) by name, name then value, then the secret."""
-    text = "".join(name + params[name] for name in sorted(params, key=lambda name: name.encode())
-                   if name not in ("format", "callback", "api_sig"))
-    return hashlib.md5((text + secret).encode()).hexdigest()
-
-
-def lastfm_plays(artist, track):
-    """How often the demo listener had played a track before today: a number that stays the same, 0 for some."""
-    return sum((artist + "\n" + track).encode()) % 61
-
-
-def lastfm_error(code, message):
-    return 403, {"error": code, "message": message}
-
-
-def lastfm_answer(params, state, say=None):
-    """What Last.fm answers a call with these parameters, as (HTTP status, JSON). `say` is told what the call did."""
-    method = params.get("method", "")
-    if params.get("api_key") != LASTFM_KEY:
-        return lastfm_error(10, "Invalid API key - You must be granted a valid key by last.fm")
-    if method in LASTFM_SIGNED and params.get("api_sig") != lastfm_signature(params, LASTFM_SECRET):
-        return lastfm_error(13, "Invalid method signature supplied")
-    if method == "auth.getToken":
-        state["allowed"] = False
-        return 200, {"token": LASTFM_TOKEN}
-    if method == "auth.getSession":
-        if params.get("token") != LASTFM_TOKEN:
-            return lastfm_error(4, "Invalid authentication token supplied")
-        if not state["allowed"]:
-            return lastfm_error(14, "This token has not been authorized")
-        state["allowed"], state["session"] = False, True
-        return 200, {"session": {"name": LASTFM_USER, "key": LASTFM_SESSION, "subscriber": 0}}
-    if method == "user.getInfo":
-        return 200, {"user": {"name": params.get("user", ""), "playcount": str(LASTFM_PLAYS + len(state["scrobbles"]))}}
-    if method == "track.getInfo":
-        artist, track = params.get("artist", ""), params.get("track", "")
-        if not artist or not track:
-            return lastfm_error(6, "Track not found")
-        info = {"name": track, "artist": {"name": artist}, "listeners": "1204", "playcount": "30157"}
-        if params.get("username"):
-            info["userplaycount"] = str(lastfm_plays(artist, track) + state["scrobbles"].count((artist, track)))
-            info["userloved"] = "1" if (artist, track) in state["loved"] else "0"
-        return 200, {"track": info}
-    if method in LASTFM_SIGNED:
-        if params.get("sk") != LASTFM_SESSION or not state["session"]:
-            return lastfm_error(9, "Invalid session key - Please re-authenticate")
-        if state["away"]:
-            return lastfm_error(16, "The service is temporarily unavailable, please try again.")
-    if method == "track.updateNowPlaying":
-        if not params.get("artist") or not params.get("track"):
-            return lastfm_error(6, "Invalid parameters")
-        state["now"] = (params["artist"], params["track"])
-        if say:
-            say("last.fm now playing: %s - %s" % state["now"])
-        return 200, {"nowplaying": {"artist": {"#text": params["artist"]}, "track": {"#text": params["track"]}}}
-    if method == "track.scrobble":
-        plays = []
-        while "artist[%d]" % len(plays) in params:
-            at = "[%d]" % len(plays)
-            if not params["artist" + at] or not params.get("track" + at) or not params.get("timestamp" + at, "").isdigit():
-                return lastfm_error(6, "Invalid parameters")
-            plays.append((params["artist" + at], params["track" + at]))
-            if say:
-                say("last.fm scrobble: %s - %s (album %s, started %s, %s s)" % (
-                    plays[-1] + (params.get("album" + at, "-"), params["timestamp" + at], params.get("duration" + at, "?"))))
-        if not plays or len(plays) > 50:
-            return lastfm_error(6, "Invalid parameters")
-        state["scrobbles"] += plays
-        return 200, {"scrobbles": {"@attr": {"accepted": len(plays), "ignored": 0}}}
-    if method in ("track.love", "track.unlove"):
-        if not params.get("artist") or not params.get("track"):
-            return lastfm_error(6, "Invalid parameters")
-        (state["loved"].add if method == "track.love" else state["loved"].discard)((params["artist"], params["track"]))
-        if say:
-            say("last.fm %s: %s - %s" % (method, params["artist"], params["track"]))
-        return 200, {}
-    return lastfm_error(3, "Invalid Method - No method with that name in this package")
-
-
-def say(line):
-    print(line, flush=True)
-
-
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     root = ""
     audio = []
     port = 0
     signed_in = False
-    lastfm = lastfm_new()
+    tracks = None
 
     def do_HEAD(self):
         self.answer(False)
@@ -304,11 +217,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         print("rated %s %g" % (key, rating), flush=True)
         self.send_bytes(200, "text/html", b"", True)
 
+    def timeline(self):
+        """What a player reports of its playback: POST /:/timeline?ratingKey=..&state=..&time=MS&duration=MS, with
+        the token and X-Plex-Client-Identifier in the headers. A track reported past its half is counted as played,
+        once until it is reported stopped."""
+        asked = urllib.parse.parse_qs(self.path.partition("?")[2])
+        try:
+            key, state = asked["ratingKey"][0], asked["state"][0]
+            at, length = int(asked["time"][0]), int(asked.get("duration", ["0"])[0])
+        except (KeyError, ValueError):
+            return self.send_error(400)
+        if state not in ("playing", "paused", "buffering", "stopped") or not self.headers.get("X-Plex-Client-Identifier"):
+            return self.send_error(400)
+        if not self.headers.get("X-Plex-Token"):
+            return self.send_error(401)
+        if STATE["away"]:
+            return self.send_error(503)
+        said = "timeline %s %s %d/%d" % (key, state, at, length)
+        if asked.get("continuing") == ["1"]:
+            said += " continuing"
+        if length > 0 and at * 2 >= length and key not in COUNTED:
+            COUNTED.add(key)
+            PLAYS[key] = PLAYS.get(key, 0) + 1
+            said += " -> played (%d since start)" % PLAYS[key]
+        if state == "stopped":
+            COUNTED.discard(key)
+        print(said, flush=True)
+        self.send_bytes(200, "application/json", b'{"MediaContainer": {"size": 0}}', True)
+
     def do_POST(self):
-        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if self.path.partition("?")[0] == "/2.0/":
-            # Last.fm takes what changes something as a form.
-            return self.last_fm(sent.decode(), True)
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.partition("?")[0] == "/:/timeline":
+            return self.timeline()
         if self.path.partition("?")[0] != "/api/v2/pins":
             return self.send_error(404)
         # A new code: nobody has signed in with it yet.
@@ -322,33 +262,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             self.wfile.write(data)
-
-    def last_fm(self, form, body):
-        params = {name: values[0] for name, values in urllib.parse.parse_qs(form, keep_blank_values=True).items()}
-        status, answer = lastfm_answer(params, Handler.lastfm, say)
-        self.send_bytes(status, "application/json", json.dumps(answer).encode(), body)
-
-    def last_fm_pages(self, path, body):
-        """Answers as Last.fm would; False for a path that is not Last.fm's."""
-        if path == "/2.0/":
-            self.last_fm(self.path.partition("?")[2], body)
-        elif path == "/api/auth/":
-            asked = urllib.parse.parse_qs(self.path.partition("?")[2])
-            if asked.get("api_key") != [LASTFM_KEY] or asked.get("token") != [LASTFM_TOKEN]:
-                self.send_error(400)
-                return True
-            Handler.lastfm["allowed"] = True
-            say("last.fm sign-in allowed")
-            self.send_bytes(200, "text/html", LASTFM_PAGE, body)
-        elif path in ("/lastfm-demo/away", "/lastfm-demo/back", "/lastfm-demo/expire"):
-            if path.endswith("expire"):
-                Handler.lastfm["session"] = False
-            else:
-                Handler.lastfm["away"] = path.endswith("away")
-            self.send_bytes(200, "application/json", b"{}", body)
-        else:
-            return False
-        return True
 
     def plex_tv(self, path, body):
         """Answers as plex.tv would; False for a path that is not plex.tv's."""
@@ -376,8 +289,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self, body):
         path = self.path.partition("?")[0]
-        if self.plex_tv(path, body) or self.last_fm_pages(path, body):
+        if self.plex_tv(path, body):
             return
+        if path in ("/plex-demo/away", "/plex-demo/back"):
+            STATE["away"] = path.endswith("away")
+            return self.send_bytes(200, "text/plain", b"ok\n", body)
+        if re.fullmatch(r"/library/metadata/\d+", path):
+            # One track, as the server has it now.
+            if Handler.tracks is None:
+                Handler.tracks = plex_tracks(self.root)
+            item = Handler.tracks.get(path.rpartition("/")[2])
+            if item is not None:
+                found = {"MediaContainer": {"size": 1, "Metadata": [rated(item)]}}
+                return self.send_bytes(200, "application/json", json.dumps(found).encode(), body)
         if path.startswith("/library/parts/") or (path.startswith("/Audio/") and path.endswith("/stream")):
             if not self.audio:
                 return self.send_error(404)

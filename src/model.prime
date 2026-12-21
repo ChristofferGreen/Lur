@@ -99,6 +99,11 @@ Track() {
   // What the server says the user thinks of it, in half stars: 0 (not rated) to 10. Only a Plex track has one here;
   // the ratings of the others are Lur's own to keep.
   [i32 mut] rating{0}
+  // A Plex track's album and artist as the server numbers them: the server keeps genres with those.
+  [String mut] parentId{String{}}
+  [String mut] grandId{String{}}
+  // How often its server's account has played it (Plex counts that), -1 where nobody says.
+  [i32 mut] plays{-1}
   // Filled by `Library.index`.
   [i32 mut] albumIndex{-1}
 }
@@ -369,6 +374,10 @@ Library() {
         this.albums.push(album)
       }
       this.tracks[i].albumIndex = at
+      if(this.albums[at].genre.count() == 0 && track.genre.count() > 0) {
+        // The album's genre is that of its first track that names one.
+        this.albums[at].genre = track.genre
+      }
       this.albums[at].count = this.albums[at].count + 1
       this.albums[at].duration = this.albums[at].duration + track.duration
     }
@@ -515,7 +524,8 @@ track_from_record([StringView] record) {
   track.album = record_field(record, 3)
   track.albumArtist = record_field(record, 4)
   track.year = record_number(record, 5)
-  track.genre = record_field(record, 6)
+  [String] genre{record_field(record, 6)}
+  track.genre = genre_list(genre.view())
   track.number = record_number(record, 7)
   track.count = record_number(record, 8)
   track.disc = record_number(record, 9)

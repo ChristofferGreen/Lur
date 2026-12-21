@@ -1,0 +1,106 @@
+// Genres as Lur shows them: what a tag or a server says, cleaned and joined. A track may have several; they are
+// kept as one text with " · " between them, three at most.
+
+// The names of ID3's numbered genres, 0 to 147 (ID3v1's and Winamp's additions), with '|' between them.
+[String effects(heap_alloc)]
+genre_names() {
+  [mut] names{stringFrom("Blues|Classic Rock|Country|Dance|Disco|Funk|Grunge|Hip-Hop|Jazz|Metal|New Age|Oldies|Other|Pop|R&B|Rap|Reggae|Rock|Techno|Industrial|")}
+  names.append("Alternative|Ska|Death Metal|Pranks|Soundtrack|Euro-Techno|Ambient|Trip-Hop|Vocal|Jazz+Funk|Fusion|Trance|Classical|Instrumental|Acid|House|Game|Sound Clip|Gospel|Noise|")
+  names.append("Alternative Rock|Bass|Soul|Punk|Space|Meditative|Instrumental Pop|Instrumental Rock|Ethnic|Gothic|Darkwave|Techno-Industrial|Electronic|Pop-Folk|Eurodance|Dream|Southern Rock|Comedy|Cult|Gangsta|")
+  names.append("Top 40|Christian Rap|Pop/Funk|Jungle|Native American|Cabaret|New Wave|Psychedelic|Rave|Showtunes|Trailer|Lo-Fi|Tribal|Acid Punk|Acid Jazz|Polka|Retro|Musical|Rock & Roll|Hard Rock|")
+  names.append("Folk|Folk-Rock|National Folk|Swing|Fast Fusion|Bebop|Latin|Revival|Celtic|Bluegrass|Avantgarde|Gothic Rock|Progressive Rock|Psychedelic Rock|Symphonic Rock|Slow Rock|Big Band|Chorus|Easy Listening|Acoustic|")
+  names.append("Humour|Speech|Chanson|Opera|Chamber Music|Sonata|Symphony|Booty Bass|Primus|Porn Groove|Satire|Slow Jam|Club|Tango|Samba|Folklore|Ballad|Power Ballad|Rhythmic Soul|Freestyle|")
+  names.append("Duet|Punk Rock|Drum Solo|A Cappella|Euro-House|Dance Hall|Goa|Drum & Bass|Club-House|Hardcore|Terror|Indie|BritPop|Worldbeat|Polsk Punk|Beat|Christian Gangsta Rap|Heavy Metal|Black Metal|Crossover|")
+  names.append("Contemporary Christian|Christian Rock|Merengue|Salsa|Thrash Metal|Anime|JPop|Synthpop")
+  return(names)
+}
+
+// Whether a text is a number: digits only, three at most.
+[bool effects(none)]
+genre_is_number([StringView] text) {
+  if(text.count() == 0 || text.count() > 3) {
+    return(false)
+  }
+  for([i32 mut] i{0}; i < text.count(); ++i) {
+    [i32] byte{convert<i32>(text.byteAt(i))}
+    if(byte < 48 || byte > 57) {
+      return(false)
+    }
+  }
+  return(true)
+}
+
+// The name of the numbered genre a text names, "" when it names none.
+[String effects(heap_alloc)]
+genre_numbered([StringView] text) {
+  if(!genre_is_number(text)) {
+    return(String{})
+  }
+  [i32] number{convert<i32>(text.parseI64Or(-1))}
+  if(number < 0 || number > 147) {
+    return(String{})
+  }
+  [String] names{genre_names()}
+  return(names.view().splitPart(stringFrom("|").view(), number).toOwned())
+}
+
+// One genre as a tag has it, in words: an ID3 tag may hold a number for it ("17", "(17)") or a number before
+// the words ("(17)Rock"). "" for a number that names none.
+[String effects(heap_alloc)]
+genre_one([StringView] raw) {
+  [String] text{raw.trim().toOwned()}
+  [StringView] view{text.view()}
+  if(view.count() > 2 && convert<i32>(view.byteAt(0)) == 40) {
+    [i32] close{view.indexOf(stringFrom(")").view())}
+    if(close > 1 && genre_is_number(view.slice(1, close))) {
+      [String] rest{view.slice(close + 1, view.count()).trim().toOwned()}
+      if(rest.count() > 0 && convert<i32>(rest.view().byteAt(0)) != 40) {
+        return(rest)
+      }
+      // A number without a name (255 is ID3's "none") is no genre.
+      return(genre_numbered(view.slice(1, close)))
+    }
+  }
+  if(genre_is_number(view)) {
+    return(genre_numbered(view))
+  }
+  return(text)
+}
+
+// `list` with the genre `one` added to it: nothing twice, and three at most.
+[String effects(heap_alloc)]
+genre_added([String copy] list, [String copy] one) {
+  if(one.count() == 0) {
+    return(list)
+  }
+  if(list.count() == 0) {
+    return(one)
+  }
+  [String] dot{stringFrom(" · ")}
+  [i32] held{list.view().splitCount(dot.view())}
+  for([i32 mut] i{0}; i < held; ++i) {
+    if(list.view().splitPart(dot.view(), i).equals(one.view())) {
+      return(list)
+    }
+  }
+  if(held >= 3) {
+    return(list)
+  }
+  [mut] out{list}
+  out = out + dot
+  out = out + one
+  return(out)
+}
+
+// The genres of a tag that may name several, with ';' between them.
+[String effects(heap_alloc)]
+genre_list([StringView] raw) {
+  [mut] out{String{}}
+  [String] mark{stringFrom(";")}
+  [i32] parts{raw.splitCount(mark.view())}
+  for([i32 mut] i{0}; i < parts; ++i) {
+    [String] one{genre_one(raw.splitPart(mark.view(), i))}
+    out = genre_added(out, one)
+  }
+  return(out)
+}

@@ -18,7 +18,6 @@ HitKind {
   shuffle
   repeatToggle
   rating
-  love
   playlistToggle
   seek
   volume
@@ -69,12 +68,6 @@ HitKind {
   setSignPage
   setServer
   setShelf
-  setScrobble
-  setLastfmSign
-  setLastfmCancel
-  setLastfmPage
-  setLastfmOut
-  setLastfmHelp
   setDone
 }
 

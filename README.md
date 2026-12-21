@@ -22,10 +22,15 @@ through PrimeStruct's native UI.
 - Ratings: five stars beside the transport buttons rate the playing track, half a star at a time (the left half of a
   star is the half). Press the rating it has to take it away. A Plex track shows the rating of your Plex account and
   a new one is sent to the server (and put back, with a red blink, if the server does not take it); the ratings of
-  local and Jellyfin tracks are Lur's own, kept in `~/Library/Application Support/Lur/ratings.tsv`.
-- Last.fm: beside the artist the player shows how often you have played the track ("♡ 42 plays"); the heart loves
-  it on Last.fm, or takes that back. Lur tells Last.fm what is playing and sends each play once it counts as one
-  (a track over 30 seconds, heard for half its length or four minutes). See "Last.fm" below.
+  local and Jellyfin tracks are Lur's own, kept in `~/Library/Application Support/Lur/ratings.tsv`. A rated track
+  also shows its stars, small, on its row in the playlist.
+- Genre: a track may have several (up to three are kept, and as many shown as fit). A local file's come from its
+  tag, where ID3's numbers ("(17)") are turned into their names and `;` parts several. A Plex server keeps genres
+  with albums and artists, not tracks, so Lur reads those lists too and a track takes its album's, or else its
+  artist's. Jellyfin names them with the track. A track that names none shows the genre of its album's other tracks.
+- Play counts and Last.fm, by way of Plex: Lur tells your Plex server what it plays of the server's tracks, as
+  Plex's own apps do, so the server counts the play and passes it on to Last.fm if it is linked there. Beside the
+  artist the player shows how often your Plex account has played the track ("42 plays"). See "Last.fm" below.
 - The playlist: one playlist at a time, picked from a grid grouped by source (PLAYLIST · NAME). Entries are tracks or
   whole albums (album rows open to their tracks). The playing album's record slides out of its sleeve and turns.
   Filter field; ••• menu with New Playlist (⌘N), Rename, Duplicate and Delete. Double-click or Enter plays, Delete
@@ -39,7 +44,7 @@ through PrimeStruct's native UI.
   the position in it (shown, and played from there on Play: nothing starts by itself), the open albums and artists,
   the A–Z ranges and the scroll of the sources panel, beside the window, the volume and the switches.
 - Sources (Settings…, ⌘,): a window in the player's skin with a card for each source: its switch, how it is doing,
-  and what it needs (the music folder; a Plex server and token; a Jellyfin server and API key), and a card for Last.fm. Connect, or Return,
+  and what it needs (the music folder; a Plex server and token; a Jellyfin server and API key). Connect, or Return,
   tries the server at once and the card says what came of it: the server's name and what it holds, or what went wrong
   (no answer, a refused token, something else answering at that address) and what to try. Tokens are hidden until
   SHOW; Forget removes a server's details. It opens at the player's scale. Plex needs neither typed: Sign in with
@@ -117,24 +122,24 @@ Local servers over plain `http://` need the app to allow local networking; the b
 
 ### Last.fm
 
-Last.fm gives every program that talks to it an API account of its own, and Lur ships with none, so you make one
-(free, a minute): [last.fm/api/account/create](https://www.last.fm/api/account/create); a name is all it needs. It
-shows an **API key** and a **shared secret**.
+Lur sends nothing to Last.fm itself. A program needs an API key for that, and since 1 December 2026 Last.fm
+[makes keys only for accounts with its Pro subscription](https://support.last.fm/t/api-keys-will-require-pro-from-1st-december/121030),
+and answers everything but the sending of plays (play counts among it) only while the key's owner has Pro.
 
-- Paste both into the Last.fm card in Sources (Settings…, ⌘,) and press **Sign in with Last.fm**. Last.fm's own page
-  opens in the browser and asks whether Lur may use your account (the password is typed there, never in Lur); say
-  yes and come back. Lur keeps the session Last.fm gives it beside the key and secret, in its preferences.
-- Signed in, the card has a box for each source under **Send plays**: Local files, Plex, Jellyfin. Only the plays of
-  a ticked source are sent to Last.fm, as "now playing" and as plays. All three are ticked to begin with. Play
-  counts and the heart show for every track either way.
-- A play is sent once the track counts as played by Last.fm's rule: it is longer than 30 seconds and you heard half
-  of it, or four minutes. Paused time does not count. Only tracks that name their artist and title are sent; a name
-  is never guessed from a file's.
-- A play that cannot be sent (no network, Last.fm away) waits in `~/Library/Application Support/Lur/scrobbles.tsv`
-  and goes with the next one, a minute later while music plays, or at the next launch; the card says how many wait.
-  Up to 50 go in one call.
-- **Sign out** forgets the session and keeps the key and secret. To take Lur's permission away for good, remove it
-  under Applications in your Last.fm settings; Lur then asks you to sign in again.
+Plays reach Last.fm through a Plex server instead:
+
+- While a track of your Plex server plays, Lur reports it to the server as Plex's own apps do
+  ([`POST /:/timeline`](https://developer.plex.tv/pms/#tag/Timeline)): when it starts, pauses, goes on, stops or
+  ends, and every ten seconds while it plays. The server then shows Lur under what is playing now and keeps the play
+  in its history.
+- What becomes of a play is the server's business: a server whose account is linked to Last.fm, or that runs a
+  scrobbler which watches it, passes the play on. Lur cannot see whether yours does; look at your Last.fm profile
+  after a track.
+- The player shows the count the server keeps for your account ("42 plays"), read with the library and again after
+  a track stops.
+- There is nothing to set up in Lur and nothing to switch: a connected Plex server is told.
+- Local files and Jellyfin tracks are not sent anywhere, and show no count.
+- Lur reports only while it runs: a track that is playing when Lur quits is not reported as stopped.
 
 ## Looking at it without a Mac
 
@@ -167,14 +172,9 @@ defaults write com.christoffergreen.lur plexTvLocalPort -int 18400
 defaults delete com.christoffergreen.lur plexTvLocalPort    # back to plex.tv
 ```
 
-And it stands in for Last.fm: it takes the demo API account whose key and secret are `LASTFM_KEY` and `LASTFM_SECRET` in the script,
-allows the sign-in as soon as the browser opens its page, checks every signature, and prints the plays it is sent.
-Lur asks it instead of Last.fm while the preference `lastfmLocalPort` names its port:
-
-```sh
-defaults write com.christoffergreen.lur lastfmLocalPort -int 18400
-defaults delete com.christoffergreen.lur lastfmLocalPort    # back to Last.fm
-```
+The Plex stand-in also takes what Lur reports of playback and prints each report. A track reported past its half
+counts as played once more (the stand-in's own rule, not a real server's), which shows in the count Lur reads
+afterwards. `/plex-demo/away` on its address makes it refuse reports, `/plex-demo/back` take them again.
 
 ![Lur playing, rendered headless](docs/renders/01-playing.png)
 
