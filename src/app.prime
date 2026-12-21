@@ -1051,7 +1051,7 @@ Lur() {
     this.library.albums[album].image = image.handle
     [u64] accent{image.accent()}
     if(accent != 0) {
-      this.library.albums[album].accent = accent
+      this.library.albums[album].accent = legible_accent(accent)
     }
   }
 
@@ -1901,7 +1901,7 @@ Lur() {
     p.canvas.pushClip(13.0f64, top + 1.0f64, 524.0f64, viewport, 0.0f64)
     [mut] y{top + 7.0f64 - this.navScroll}
     [mut] shownSections{0}
-    for([i32 mut] s{0}; s < 4; ++s) {
+    for([i32 mut] s{0}; s < source_count(); ++s) {
       if(this.sources[s].on) {
         if(shownSections > 0) {
           y = y + 6.0f64
@@ -1926,7 +1926,7 @@ Lur() {
     [f64] footerY{top + this.navHeight + 6.0f64}
     p.label(14.0f64, footerY + 14.5f64, text_normal(), stringFrom("SOURCES"))
     [f64 mut] right{538.0f64}
-    for([i32 mut] s{3}; s >= 0; --s) {
+    for([i32 mut] s{source_count() - 1}; s >= 0; --s) {
       right = this.drawToggle(right, footerY, source_badge(source_of_code(s)), this.sources[s].on, HitKind.sourceToggle,
                               s) - 2.0f64
     }
@@ -1935,7 +1935,7 @@ Lur() {
   [String effects(heap_alloc)]
   sourceNames() {
     [mut] names{String{}}
-    for([i32 mut] s{0}; s < 4; ++s) {
+    for([i32 mut] s{0}; s < source_count(); ++s) {
       if(this.sources[s].on) {
         if(names.count() > 0) {
           names.append(", ")
@@ -2031,7 +2031,7 @@ Lur() {
       }
       y = y + menuHeight
     }
-    if(this.sources[s].status == SourceStatus.offline || source == SourceKind.spotify) {
+    if(this.sources[s].status == SourceStatus.offline) {
       [mut] message{this.sources[s].problem}
       if(message.count() == 0) {
         message = stringFrom("Can’t reach ") + own(this.sources[s].server) + stringFrom(".")
@@ -2040,11 +2040,9 @@ Lur() {
         p.rect(x + 10.0f64, y + 2.0f64, width - 20.0f64, 26.0f64, 0x1a1c21ffu64)
         p.frame(x + 10.0f64, y + 2.0f64, width - 20.0f64, 26.0f64, popup_edge())
         p.text(x + 20.0f64, y + 19.0f64, 12.0f64, 400, text_bright(), p.fit(message, 12.0f64, 400, width - 110.0f64))
-        if(source != SourceKind.spotify) {
-          p.button(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, false)
-          p.label(x + width - 63.0f64, y + 18.5f64, text_bright(), stringFrom("RETRY"))
-          this.addHit(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, HitKind.retry, s, 0)
-        }
+        p.button(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, false)
+        p.label(x + width - 63.0f64, y + 18.5f64, text_bright(), stringFrom("RETRY"))
+        this.addHit(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, HitKind.retry, s, 0)
       }
       y = y + 34.0f64
     }
@@ -2428,8 +2426,8 @@ Lur() {
     // Height: each group a title and rows of four cards.
     [f64 mut] height{10.0f64}
     [mut] groups{0}
-    for([i32 mut] s{1}; s < 5; ++s) {
-      [i32] count{this.pickerCount(remainder(s, 4))}
+    for([i32 mut] s{1}; s <= source_count(); ++s) {
+      [i32] count{this.pickerCount(remainder(s, source_count()))}
       if(count > 0) {
         if(groups > 0) {
           height = height + 8.0f64
@@ -2458,8 +2456,8 @@ Lur() {
     [mut] top{y + 10.0f64}
     [mut] shownGroups{0}
     // Server playlists first (one group per source), then this Mac's.
-    for([i32 mut] g{1}; g < 5; ++g) {
-      [i32] s{remainder(g, 4)}
+    for([i32 mut] g{1}; g <= source_count(); ++g) {
+      [i32] s{remainder(g, source_count())}
       [i32] count{this.pickerCount(s)}
       if(count > 0) {
         if(shownGroups > 0) {
@@ -2990,16 +2988,24 @@ Lur() {
     this.libOpen = open
     this.pickerOpen = false
     this.menuOpen = false
-    if(open) {
-      set_window_size_limits(this.window, 550, 560, 550, 4000)
-      set_window_content_size(this.window, 550, convert<i32>(this.openHeight))
-    } else {
+    if(!open) {
       this.openHeight = this.height
-      set_window_size_limits(this.window, 550, convert<i32>(player_bottom()) + 1, 550,
-                             convert<i32>(player_bottom()) + 1)
-      set_window_content_size(this.window, 550, convert<i32>(player_bottom()) + 1)
     }
+    this.applyDesign()
     this.dirty = true
+  }
+
+  // The window is drawn 550 units wide and scales as a whole: dragging a corner or a side scales it, between three
+  // quarters and three times its size, and dragging the top or bottom edge makes the playlist part longer. Shut, it
+  // is as high as the player and only scales.
+  [effects(none)]
+  applyDesign() {
+    if(this.libOpen) {
+      this.paint.canvas.setDesign(550.0f64, this.openHeight, 560.0f64, 4000.0f64, 0.75f64, 3.0f64)
+    } else {
+      [f64] shut{convert<f64>(convert<i32>(player_bottom()) + 1)}
+      this.paint.canvas.setDesign(550.0f64, shut, shut, shut, 0.75f64, 3.0f64)
+    }
   }
 
   [mut effects(heap_alloc)]
@@ -3260,12 +3266,6 @@ Lur() {
       this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/System/Info/Public"), this.jellyfinHeaders()), 24,
                         String{})
       this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users/Me"), this.jellyfinHeaders()), 20, String{})
-    }
-    if(s == 3) {
-      this.sources[3].status = SourceStatus.offline
-      this.sources[3].server = stringFrom("Your account")
-      this.sources[3].serverMeta = stringFrom("Streaming")
-      this.sources[3].problem = stringFrom("Spotify doesn’t let other apps play its music.")
     }
   }
 
@@ -3743,7 +3743,6 @@ Lur() {
     ps_ui_pref_set_bool("sourceLocal", this.sources[0].on)
     ps_ui_pref_set_bool("sourcePlex", this.sources[1].on)
     ps_ui_pref_set_bool("sourceJellyfin", this.sources[2].on)
-    ps_ui_pref_set_bool("sourceSpotify", this.sources[3].on)
     ps_ui_pref_list_clear("shownPlaylist")
     ps_ui_pref_list_add("shownPlaylist", this.shown)
   }
@@ -3771,7 +3770,6 @@ Lur() {
     this.sources[0].on = ps_ui_pref_get_bool("sourceLocal", true)
     this.sources[1].on = ps_ui_pref_get_bool("sourcePlex", false)
     this.sources[2].on = ps_ui_pref_get_bool("sourceJellyfin", false)
-    this.sources[3].on = ps_ui_pref_get_bool("sourceSpotify", false)
     if(ps_ui_pref_list_count("shownPlaylist") > 0) {
       this.shown = ps_ui_pref_list_get("shownPlaylist", 0)
     }
@@ -3791,7 +3789,7 @@ Lur() {
     this.drawTrafficLights = ps_ui_platform() == 5
     this.audio = create_audio_player()
     this.dataFolder = data_folder()
-    for([i32 mut] s{0}; s < 4; ++s) {
+    for([i32 mut] s{0}; s < source_count(); ++s) {
       this.sources.push(SourceState{})
     }
     this.loadPreferences()
@@ -3811,16 +3809,10 @@ Lur() {
     }
     this.width = this.paint.canvas.width()
     this.height = this.paint.canvas.height()
-    if(this.libOpen) {
-      set_window_size_limits(window, 550, 560, 550, 4000)
-      set_window_content_size(window, 550, convert<i32>(this.openHeight))
-    } else {
-      set_window_size_limits(window, 550, convert<i32>(player_bottom()) + 1, 550, convert<i32>(player_bottom()) + 1)
-      set_window_content_size(window, 550, convert<i32>(player_bottom()) + 1)
-    }
+    this.applyDesign()
     this.width = this.paint.canvas.width()
     this.height = this.paint.canvas.height()
-    for([i32 mut] s{0}; s < 4; ++s) {
+    for([i32 mut] s{0}; s < source_count(); ++s) {
       if(this.sources[s].on) {
         this.connectSource(s)
       }
@@ -3966,7 +3958,7 @@ Lur() {
       this.dirty = true
     }
     if(command == 14) {
-      for([i32 mut] s{0}; s < 4; ++s) {
+      for([i32 mut] s{0}; s < source_count(); ++s) {
         if(this.sources[s].on) {
           this.connectSource(s)
         }
@@ -4026,11 +4018,18 @@ Lur() {
       }
     }
     if(event.widget == this.saveButton) {
-      this.musicFolder = ps_ui_text_field_get_text(this.musicField).view().trim().toOwned()
-      this.plexUrl = trim_slash(ps_ui_text_field_get_text(this.plexUrlField).view().trim())
-      this.plexToken = ps_ui_text_field_get_text(this.plexTokenField).view().trim().toOwned()
-      this.jellyfinUrl = trim_slash(ps_ui_text_field_get_text(this.jellyfinUrlField).view().trim())
-      this.jellyfinKey = ps_ui_text_field_get_text(this.jellyfinKeyField).view().trim().toOwned()
+      // Each field's text is held in a local first: a view of a temporary text does not outlive the first call made
+      // on it in a compiled build (PrimeStruct TODO-8005), and `trim` returns such a view.
+      [String] musicText{ps_ui_text_field_get_text(this.musicField)}
+      [String] plexUrlText{ps_ui_text_field_get_text(this.plexUrlField)}
+      [String] plexTokenText{ps_ui_text_field_get_text(this.plexTokenField)}
+      [String] jellyfinUrlText{ps_ui_text_field_get_text(this.jellyfinUrlField)}
+      [String] jellyfinKeyText{ps_ui_text_field_get_text(this.jellyfinKeyField)}
+      this.musicFolder = musicText.view().trim().toOwned()
+      this.plexUrl = trim_slash(plexUrlText.view().trim())
+      this.plexToken = plexTokenText.view().trim().toOwned()
+      this.jellyfinUrl = trim_slash(jellyfinUrlText.view().trim())
+      this.jellyfinKey = jellyfinKeyText.view().trim().toOwned()
       save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
       this.closeSettings()
       if(this.plexUrl.count() > 0) {

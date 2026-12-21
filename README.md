@@ -7,8 +7,8 @@ through PrimeStruct's native UI.
 
 ## What it does
 
-- Plays local files (your Music folder, or one you choose), **Plex** and **Jellyfin** servers. Spotify shows up as a
-  source but cannot play here: Spotify does not let other apps play its audio.
+- Plays local files (your Music folder, or one you choose), **Plex** and **Jellyfin** servers. Services that keep
+  their audio to their own apps (Spotify, Apple Music, YouTube Music) are not sources.
 - The player: album art (with Art + spectrum, Art + halo, Oscilloscope and Spectrum analyser visualisers on the hover
   arrows), title that slides when it is too long, year, format, genre, bitrate, track number and stream type, a
   volume slider, a waveform seek bar whose handle shows the time and the live spectrum, and Shuffle, Repeat and
@@ -22,6 +22,9 @@ through PrimeStruct's native UI.
   into the playlist. Drag the divider to resize; the arrow or a double-click tucks the panel away. The footer switches
   sources on and off.
 - Settings (⌘,): music folder, Plex server and token, Jellyfin server and API key.
+- The window scales: drag a corner or a side and the whole player grows or shrinks (0.75× to 3×); drag the top or
+  bottom edge to make the playlist and sources taller or shorter. A scaling drag stops at the edge of the screen,
+  giving up playlist height first. The size is remembered.
 
 ## Building
 
@@ -62,5 +65,17 @@ the design, as tag sidecars and covers), writing PNGs to `out/renders`:
 ```sh
 tools/render.sh
 ```
+
+The scripts that make the demo library draw its covers with `cairocffi`, and the PNGs come from `rsvg-convert`.
+
+To try the Plex and Jellyfin sources on a Mac without a server, `tools/serve_demo_servers.py` answers as both over
+real HTTP from the same fixtures and streams audio files you give it:
+
+```sh
+python3 tools/make_demo_servers.py out/fixtures test/library
+python3 tools/serve_demo_servers.py out/fixtures ~/Music/some-album 18400
+```
+
+Then set both servers to `http://127.0.0.1:18400` in Settings, with any token and key.
 
 ![Lur playing, rendered headless](docs/renders/01-playing.png)

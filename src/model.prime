@@ -6,14 +6,19 @@ import /std/collections/*
 import /std/text/*
 import /std/text/view/*
 
-// Where a track comes from. Local files are read from the music folder; Plex and Jellyfin stream from a server;
-// Spotify is browsed only (it does not let other apps play its audio).
+// Where a track comes from. Local files are read from the music folder; Plex and Jellyfin stream from a server.
+// Services that keep their audio to their own apps (Spotify, Apple Music, YouTube Music) are not sources.
 [enum]
 SourceKind {
   local
   plex
   jellyfin
-  spotify
+}
+
+// How many sources there are; a source's code is its place among them.
+[i32 effects(none)]
+source_count() {
+  return(3)
 }
 
 [String effects(heap_alloc)]
@@ -24,9 +29,6 @@ source_badge([SourceKind] source) {
   }
   if(source == SourceKind.jellyfin) {
     name = stringFrom("JELLYFIN")
-  }
-  if(source == SourceKind.spotify) {
-    name = stringFrom("SPOTIFY")
   }
   return(name)
 }
@@ -40,9 +42,6 @@ source_name([SourceKind] source) {
   if(source == SourceKind.jellyfin) {
     name = stringFrom("Jellyfin")
   }
-  if(source == SourceKind.spotify) {
-    name = stringFrom("Spotify")
-  }
   return(name)
 }
 
@@ -55,9 +54,6 @@ source_code([SourceKind] source) {
   if(source == SourceKind.jellyfin) {
     code = 2
   }
-  if(source == SourceKind.spotify) {
-    code = 3
-  }
   return(code)
 }
 
@@ -69,9 +65,6 @@ source_of_code([i32] code) {
   }
   if(code == 2) {
     source = SourceKind.jellyfin
-  }
-  if(code == 3) {
-    source = SourceKind.spotify
   }
   return(source)
 }

@@ -19,7 +19,7 @@ python3 tools/make_demo_servers.py out/fixtures test/library
 # Rows of the playlist start at y 428 and are 36 points high; the art is at (12, 38), 160 square.
 PLAY_THIRD="down:300:518:1;up:300:518:1;down:300:518:2;up:300:518:2"
 NEXT_VIZ="down:153:179;up:153:179"
-PREFS="pref:sourcePlex=1;pref:sourceJellyfin=1;pref:sourceSpotify=1;plist:shownPlaylist=plex-900"
+PREFS="pref:sourcePlex=1;pref:sourceJellyfin=1;plist:shownPlaylist=plex-900"
 PREFS="$PREFS;plist:plexUrl=http://plex.demo:32400;plist:plexToken=demo"
 PREFS="$PREFS;plist:jellyfinUrl=http://jellyfin.demo:8096;plist:jellyfinKey=demo"
 SCRIPT="$PREFS;tick:2;snap:00-start;$PLAY_THIRD;tick:45;snap:01-playing"

@@ -1,6 +1,6 @@
 // Lur: a music player for macOS in the shape of the classic Winamp main window, with large album art, a playlist
-// under it and the music sources under that (local files, Plex and Jellyfin; Spotify is shown, but does not let other
-// apps play its music). Built with PrimeStruct's native UI: the window is one canvas Lur draws itself.
+// under it and the music sources under that (local files, Plex and Jellyfin). Built with PrimeStruct's native UI: the
+// window is one canvas Lur draws itself.
 //
 //   external/PrimeStruct/build-release/primec build .      (see README.md)
 

@@ -91,6 +91,42 @@ mix_color([u64] a, [u64] b, [f64] t) {
                    channel(a, 8) + (channel(b, 8) - channel(a, 8)) * t))
 }
 
+// How light a colour looks, 0 to 1 (channels are 0 to 255).
+[f64 effects(none)]
+luma_of([f64] r, [f64] g, [f64] b) {
+  return((0.2126f64 * r + 0.7152f64 * g + 0.0722f64 * b) / 255.0f64)
+}
+
+// An album colour made readable as ink on the dark window. A colour that already looks light enough is kept as it
+// is; a darker one keeps its hue and is brightened, then mixed with white, until it does. The colour typical of a
+// dark cover would otherwise give titles and highlights that cannot be read.
+[u64 effects(none)]
+legible_accent([u64] color) {
+  [f64] enough{0.38f64}
+  [f64 mut] r{channel(color, 24)}
+  [f64 mut] g{channel(color, 16)}
+  [f64 mut] b{channel(color, 8)}
+  if(luma_of(r, g, b) >= enough) {
+    return(color)
+  }
+  [f64] top{max(r, max(g, b))}
+  if(top < 1.0f64) {
+    return(rgb_color(217.0f64, 217.0f64, 217.0f64))
+  }
+  [f64] lift{255.0f64 / top}
+  r = r * lift
+  g = g * lift
+  b = b * lift
+  [f64] light{luma_of(r, g, b)}
+  if(light < enough) {
+    [f64] white{(enough - light) / (1.0f64 - light)}
+    r = r + (255.0f64 - r) * white
+    g = g + (255.0f64 - g) * white
+    b = b + (255.0f64 - b) * white
+  }
+  return(rgb_color(r, g, b))
+}
+
 // The readouts are the album colour lightened 40%, so the player stays in one hue family.
 [u64 effects(none)]
 lcd_of([u64] accent) {
