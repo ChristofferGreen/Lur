@@ -17,6 +17,7 @@ HitKind {
   next
   shuffle
   repeatToggle
+  rating
   playlistToggle
   seek
   volume

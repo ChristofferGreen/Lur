@@ -24,6 +24,8 @@ JELLYFIN_ALBUMS = [0, 2, 5, 6, 7]
 ELECTRONIC = [3, 6]
 DEEP_FOCUS = [[6, 0], [6, 2], [0, 2], [2, 1], [5, 3], [6, 5], [0, 7], [2, 0], [2, 3], [11, 1], [5, 1]]
 LATE_NIGHT = [[6, 2], [7, 0], [2, 6], [0, 3], [6, 5], [5, 4]]
+# What the Plex account thinks of some tracks, (album, track): half stars, as Plex counts a rating to 10.
+PLEX_RATED = {(6, 0): 8, (6, 2): 10, (0, 2): 9, (2, 1): 6, (5, 3): 7, (0, 7): 5}
 
 
 def write(root, path, data):
@@ -38,13 +40,16 @@ def write(root, path, data):
 
 def plex_track(album, track):
     title, artist, year, genre, fmt, rate, kbps, accent, tracks = ALBUMS[album]
-    return {
+    item = {
         "ratingKey": str(1000 + album * 100 + track), "title": tracks[track][0], "grandparentTitle": artist,
         "parentTitle": title, "parentRatingKey": str(100 + album), "index": track + 1, "parentIndex": 1,
         "parentYear": year, "duration": tracks[track][1] * 1000, "parentThumb": "/library/metadata/%d/thumb" % (100 + album),
         "Media": [{"audioCodec": fmt.lower(), "bitrate": kbps,
                    "Part": [{"key": "/library/parts/%d/file.%s" % (1000 + album * 100 + track, fmt.lower())}]}],
     }
+    if (album, track) in PLEX_RATED:
+        item["userRating"] = float(PLEX_RATED[(album, track)])
+    return item
 
 
 def jellyfin_track(album, track):
@@ -72,6 +77,8 @@ def main():
                                            for t in range(len(ALBUMS[a][8]))]}})
     write(root, "library/sections/3/all",
           {"MediaContainer": {"Metadata": [plex_track(a, t) for a in ELECTRONIC for t in range(len(ALBUMS[a][8]))]}})
+    # A rating sent to the server (PUT /:/rate) is taken.
+    write(root, ":/rate", {})
     write(root, "playlists/index", {"MediaContainer": {"Metadata": [
         {"ratingKey": "900", "title": "Deep Focus", "leafCount": len(DEEP_FOCUS)}]}})
     write(root, "playlists/900/items",

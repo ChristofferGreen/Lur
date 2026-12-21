@@ -350,6 +350,22 @@ Painter() {
     this.canvas.fillCircle(cx, cy, 2.0f64, fill)
   }
 
+  // A five-pointed star around (cx, cy), its points `radius` away: five tips over a disc, which overlap, so no
+  // seam shows between them. `color` has to be opaque.
+  [effects(none)]
+  star([f64] cx, [f64] cy, [f64] radius, [u64] color) {
+    [f64] r{radius}
+    [f64] k{radius * 0.47f64}
+    this.canvas.fillCircle(cx, cy, k, color)
+    this.canvas.triangle(cx - 0.5878f64 * k, cy - 0.809f64 * k, cx, cy - r, cx + 0.5878f64 * k, cy - 0.809f64 * k, color)
+    this.canvas.triangle(cx + 0.5878f64 * k, cy - 0.809f64 * k, cx + 0.9511f64 * r, cy - 0.309f64 * r,
+                         cx + 0.9511f64 * k, cy + 0.309f64 * k, color)
+    this.canvas.triangle(cx + 0.9511f64 * k, cy + 0.309f64 * k, cx + 0.5878f64 * r, cy + 0.809f64 * r, cx, cy + k, color)
+    this.canvas.triangle(cx, cy + k, cx - 0.5878f64 * r, cy + 0.809f64 * r, cx - 0.9511f64 * k, cy + 0.309f64 * k, color)
+    this.canvas.triangle(cx - 0.9511f64 * k, cy + 0.309f64 * k, cx - 0.9511f64 * r, cy - 0.309f64 * r,
+                         cx - 0.5878f64 * k, cy - 0.809f64 * k, color)
+  }
+
   // A record: grooves, a label in `accent`, a spindle hole, and a highlight that turns with `angle`.
   [effects(none)]
   vinyl([f64] cx, [f64] cy, [f64] radius, [u64] accent, [f64] angle) {

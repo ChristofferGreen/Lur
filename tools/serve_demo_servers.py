@@ -2,7 +2,8 @@
 """Serves the fixtures of make_demo_servers.py over real HTTP, so the macOS app can be tried against a stand-in Plex
 and Jellyfin server (both on the one address). A request is answered with the fixture file the headless backend of
 PrimeStruct would pick for its URL, and a request for a page of a list (X-Plex-Container-Start and -Size of Plex,
-StartIndex and Limit of Jellyfin) with that part of the list and how long the whole is; a request for a track's audio (`/library/parts/...` of Plex, `/Audio/.../stream`
+StartIndex and Limit of Jellyfin) with that part of the list and how long the whole is; a rating sent to the Plex
+stand-in (PUT /:/rate) is remembered until the script ends and shows in its lists; a request for a track's audio (`/library/parts/...` of Plex, `/Audio/.../stream`
 of Jellyfin) is answered with one of the audio files under AUDIO_DIR, byte ranges included, since the fixtures hold
 no sound.
 
@@ -80,6 +81,8 @@ SECRETS = ("api_key=", "X-Plex-Token=")
 PAGING = {"X-Plex-Container-Start": "start", "X-Plex-Container-Size": "size", "StartIndex": "start", "Limit": "size"}
 # Fixtures that were cut into pages, parsed once: a library can be large.
 LISTS = {}
+# The ratings sent to the Plex stand-in since it started, by a track's ratingKey: what it then says of that track.
+RATINGS = {}
 
 
 def paging_of(target):
@@ -96,6 +99,17 @@ def paging_of(target):
     return path + ("?" + "&".join(kept) if kept else ""), asked.get("start"), asked.get("size")
 
 
+def rated(item):
+    """A Plex track as the stand-in says it now: with the rating sent for it since, if one was."""
+    rating = RATINGS.get(item.get("ratingKey"))
+    if rating is None:
+        return item
+    item = {name: value for name, value in item.items() if name != "userRating"}
+    if rating >= 0:
+        item["userRating"] = rating
+    return item
+
+
 def page_of(file, start, size):
     """The fixture `file` (a list in Plex's or Jellyfin's shape) cut down to the page asked for, as bytes; None when
     it holds no list."""
@@ -110,6 +124,7 @@ def page_of(file, start, size):
     if isinstance(whole, dict) and isinstance(whole.get("MediaContainer", {}).get("Metadata"), list):
         items = whole["MediaContainer"]["Metadata"]
         part = items[start:start + size] if size is not None else items[start:]
+        part = [rated(item) for item in part]
         container = dict(whole["MediaContainer"], size=len(part), totalSize=len(items), offset=start, Metadata=part)
         return json.dumps({"MediaContainer": container}).encode()
     if isinstance(whole, dict) and isinstance(whole.get("Items"), list):
@@ -153,6 +168,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.answer(True)
+
+    def do_PUT(self):
+        """Plex's way to rate: PUT /:/rate?key=RATINGKEY&identifier=com.plexapp.plugins.library&rating=0..10, -1
+        for no rating. The stand-in remembers it, and says so on its output."""
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        path, _, query = self.path.partition("?")
+        asked = urllib.parse.parse_qs(query)
+        try:
+            key, rating = asked["key"][0], float(asked["rating"][0])
+        except (KeyError, ValueError):
+            return self.send_error(400)
+        if path != "/:/rate" or not (rating == -1 or 0 <= rating <= 10):
+            return self.send_error(400)
+        if not asked.get("X-Plex-Token") and not self.headers.get("X-Plex-Token"):
+            return self.send_error(401)
+        RATINGS[key] = rating
+        print("rated %s %g" % (key, rating), flush=True)
+        self.send_bytes(200, "text/html", b"", True)
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))

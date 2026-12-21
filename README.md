@@ -13,6 +13,10 @@ through PrimeStruct's native UI.
   arrows), title that slides when it is too long, year, format, genre, bitrate, track number and stream type, a
   volume slider, a waveform seek bar whose handle shows the time and the live spectrum, and Shuffle, Repeat and
   Playlist toggles. Shuffle draws from a bag: every track once before it refills; Previous walks back.
+- Ratings: five stars beside the transport buttons rate the playing track, half a star at a time (the left half of a
+  star is the half). Press the rating it has to take it away. A Plex track shows the rating of your Plex account and
+  a new one is sent to the server (and put back, with a red blink, if the server does not take it); the ratings of
+  local and Jellyfin tracks are Lur's own, kept in `~/Library/Application Support/Lur/ratings.tsv`.
 - The playlist: one playlist at a time, picked from a grid grouped by source (PLAYLIST · NAME). Entries are tracks or
   whole albums (album rows open to their tracks). The playing album's record slides out of its sleeve and turns.
   Filter field; ••• menu with New Playlist (⌘N), Rename, Duplicate and Delete. Double-click or Enter plays, Delete

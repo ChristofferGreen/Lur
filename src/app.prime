@@ -5,6 +5,7 @@
 import /std/collections/*
 import /std/text/*
 import /std/text/view/*
+import /std/text/string_map/*
 import /std/math/*
 import /std/ui/native/*
 import /std/ui/canvas/*
@@ -102,6 +103,14 @@ Lur() {
   [vector<i32> mut] queue{vector<i32>()}
   [i32 mut] position{-1}
   [i32 mut] current{-1}
+  // Lur's own ratings (of tracks that are not a Plex server's): the keys, their half stars, and where each key is.
+  [vector<String> mut] ratedKeys{vector<String>()}
+  [vector<i32> mut] ratedValues{vector<i32>()}
+  [StringMap<i32> mut] ratedAt{StringMap<i32>{}}
+  // Where the stars start; until when they show that a server refused a rating; and the count of ratings sent.
+  [f64 mut] ratingLeft{0.0f64}
+  [f64 mut] ratingFlash{0.0f64}
+  [i32 mut] ratingSerial{0}
   [AudioPlayer mut] audio{AudioPlayer{}}
   [PlaybackState mut] playback{PlaybackState.idle}
   [f64 mut] volume{0.72f64}
@@ -1446,17 +1455,18 @@ Lur() {
     return(duration)
   }
 
-  // Previous, play, pause, stop, next; and on the right the Shuffle, Repeat and Playlist toggles.
+  // Previous, play, pause, stop, next; on the right the Shuffle, Repeat and Playlist toggles; and between them the
+  // five stars of the playing track's rating.
   [mut effects(heap_alloc)]
   drawTransport() {
     [Painter] p{this.paint}
     [f64] y{258.0f64}
     for([i32 mut] i{0}; i < 5; ++i) {
-      [f64] bx{12.0f64 + convert<f64>(i) * 46.0f64}
+      [f64] bx{12.0f64 + convert<f64>(i) * 42.0f64}
       [HitKind] kind{transport_kind(i)}
-      [bool] down{this.pressed == kind && this.hovered(bx, y, 44.0f64, 34.0f64)}
-      p.button(bx, y, 44.0f64, 34.0f64, down)
-      [f64] cx{bx + 22.0f64}
+      [bool] down{this.pressed == kind && this.hovered(bx, y, 40.0f64, 34.0f64)}
+      p.button(bx, y, 40.0f64, 34.0f64, down)
+      [f64] cx{bx + 20.0f64}
       [f64] cy{y + 17.0f64}
       [u64] ink{text_bright()}
       if(i == 0) {
@@ -1477,12 +1487,198 @@ Lur() {
         p.canvas.triangle(cx - 6.0f64, cy - 5.0f64, cx + 2.5f64, cy, cx - 6.0f64, cy + 5.0f64, ink)
         p.rect(cx + 3.5f64, cy - 5.0f64, 2.5f64, 10.0f64, ink)
       }
-      this.addHit(bx, y, 44.0f64, 34.0f64, kind, 0, 0)
+      this.addHit(bx, y, 40.0f64, 34.0f64, kind, 0, 0)
     }
     [f64 mut] right{538.0f64}
     right = this.drawToggle(right, y + 6.0f64, stringFrom("PLAYLIST"), this.libOpen, HitKind.playlistToggle, 0)
     right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("REPEAT"), this.repeatOn, HitKind.repeatToggle, 0)
     right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("SHUFFLE"), this.shuffle, HitKind.shuffle, 0)
+    // The stars sit in the middle of what is left between the buttons and the toggles.
+    this.drawRating((220.0f64 + right) / 2.0f64, y + 17.0f64)
+  }
+
+  // The playing track's rating as five stars around (cx, cy), half a star at a time. Under the pointer they show
+  // what a press would give; a press on the rating it has takes the rating away.
+  [mut effects(heap_alloc)]
+  drawRating([f64] cx, [f64] cy) {
+    [Painter] p{this.paint}
+    [f64] pitch{17.0f64}
+    [f64] left{cx - pitch * 2.5f64}
+    this.ratingLeft = left
+    [bool] live{this.current >= 0}
+    [mut] shown{0}
+    [u64 mut] ink{this.lcd()}
+    if(live) {
+      shown = this.ratingOf(this.current)
+      if(this.now < this.ratingFlash) {
+        // The server did not take the last one.
+        ink = warm_red()
+      }
+      [bool] over{this.hovered(left - 4.0f64, cy - 13.0f64, pitch * 5.0f64 + 8.0f64, 26.0f64)}
+      if(over && (this.pressed == HitKind.none || this.pressed == HitKind.rating)) {
+        [i32] would{this.ratingUnder(this.pointerX)}
+        if(would != shown) {
+          shown = would
+          ink = mix_color(this.lcd(), 0xffffffffu64, 0.45f64)
+        }
+      }
+      this.addHit(left - 4.0f64, cy - 13.0f64, pitch * 5.0f64 + 8.0f64, 26.0f64, HitKind.rating, 0, 0)
+    }
+    for([i32 mut] i{0}; i < 5; ++i) {
+      [f64] sx{left + pitch * (convert<f64>(i) + 0.5f64)}
+      // An empty star is pressed into the panel: a light edge under a dark shape.
+      p.star(sx, cy + 1.6f64, 8.0f64, 0x41444dffu64)
+      if(live) {
+        p.star(sx, cy + 0.6f64, 8.0f64, 0x15161affu64)
+      } else {
+        p.star(sx, cy + 0.6f64, 8.0f64, 0x202228ffu64)
+      }
+      [i32] halves{shown - i * 2}
+      if(halves >= 2) {
+        p.star(sx, cy + 0.6f64, 8.0f64, ink)
+      }
+      if(halves == 1) {
+        p.canvas.pushClip(sx - 9.0f64, cy - 9.0f64, 9.0f64, 20.0f64, 0.0f64)
+        p.star(sx, cy + 0.6f64, 8.0f64, ink)
+        p.canvas.pop()
+      }
+    }
+  }
+
+  // The rating a press at `x` gives, in half stars: the left half of the third star is 5.
+  [i32 effects(none)]
+  ratingUnder([f64] x) {
+    [mut] halves{convert<i32>(round_down((x - this.ratingLeft) / 8.5f64)) + 1}
+    if(halves < 1) {
+      halves = 1
+    }
+    if(halves > 10) {
+      halves = 10
+    }
+    return(halves)
+  }
+
+  // --- Ratings ------------------------------------------------------------------------------------------------
+
+  // What the user thinks of a track, in half stars (0: not rated). A Plex track's rating is the server's; the
+  // others are kept in Lur's own list.
+  [i32 effects(heap_alloc)]
+  ratingOf([i32] track) {
+    if(track < 0 || track >= this.library.tracks.count()) {
+      return(0)
+    }
+    if(this.library.tracks[track].source == SourceKind.plex) {
+      return(this.library.tracks[track].rating)
+    }
+    [String] key{this.library.tracks[track].key}
+    [i32] at{this.ratedAt.getOr(key.view(), -1)}
+    if(at < 0) {
+      return(0)
+    }
+    return(this.ratedValues[at])
+  }
+
+  // Rates a track (0 takes its rating away). A Plex track's rating goes to its server, and comes back if the
+  // server does not take it; another track's is written to ratings.tsv.
+  [mut effects(heap_alloc)]
+  setRating([i32] track, [i32] halves) {
+    if(track < 0 || track >= this.library.tracks.count() || halves < 0 || halves > 10) {
+      return()
+    }
+    [String] key{this.library.tracks[track].key}
+    if(this.library.tracks[track].source == SourceKind.plex) {
+      [i32] before{this.library.tracks[track].rating}
+      this.library.tracks[track].rating = halves
+      // Plex counts to 10 as Lur does, and takes -1 for no rating.
+      [mut] sent{stringFromI32(halves)}
+      if(halves == 0) {
+        sent = stringFrom("-1")
+      }
+      [String] id{key.view().splitPart(stringFrom(":").view(), 1).toOwned()}
+      [mut] link{own(this.plexUrl) + stringFrom("/:/rate?key=")}
+      link = link + id
+      link.append("&identifier=com.plexapp.plugins.library&rating=")
+      link = link + sent
+      this.ratingSerial = this.ratingSerial + 1
+      [mut] note{own(key)}
+      note.append("|")
+      note = note + stringFromI32(before)
+      note.append("|")
+      note = note + stringFromI32(this.ratingSerial)
+      [u64] request{http_put(link, this.plexHeaders(), String{})}
+      if(request == 0) {
+        this.library.tracks[track].rating = before
+        this.ratingFlash = this.now + 1500.0f64
+        return()
+      }
+      this.trackRequest(request, 30, note)
+      return()
+    }
+    [i32] at{this.ratedAt.getOr(key.view(), -1)}
+    if(at >= 0) {
+      this.ratedValues[at] = halves
+    } else {
+      this.ratedAt.insert(key.view(), this.ratedKeys.count())
+      this.ratedValues.push(halves)
+      this.ratedKeys.push(key)
+    }
+    this.saveRatings()
+  }
+
+  // The server answered a rating (`note` is the track's key, what it was rated before, and which rating of this run
+  // it was): one it did not take is put back, unless a later one is on its way.
+  [mut effects(heap_alloc)]
+  ratingAnswer([String] note, [bool] ok) {
+    if(ok) {
+      return()
+    }
+    [StringView] parts{note.view()}
+    [i32] serial{part_number(parts, 2)}
+    if(serial != this.ratingSerial) {
+      return()
+    }
+    [i32] track{this.library.findTrack(parts.splitPart(stringFrom("|").view(), 0))}
+    if(track >= 0) {
+      this.library.tracks[track].rating = part_number(parts, 1)
+    }
+    this.ratingFlash = this.now + 1500.0f64
+  }
+
+  [String effects(heap_alloc)]
+  ratingsPath() {
+    return(own(this.dataFolder) + stringFrom("/ratings.tsv"))
+  }
+
+  // Lur's own ratings, a line each: the half stars, a tab, the track's key. A track without a rating has no line.
+  [mut effects(heap_alloc)]
+  saveRatings() {
+    [mut] out{String{}}
+    for([i32 mut] i{0}; i < this.ratedKeys.count(); ++i) {
+      if(this.ratedValues[i] > 0) {
+        out = out + stringFromI32(this.ratedValues[i])
+        out.append("\t")
+        out = out + one_line(this.ratedKeys[i].view())
+        out.append("\n")
+      }
+    }
+    ps_ui_write_text(this.ratingsPath(), out)
+  }
+
+  [mut effects(heap_alloc)]
+  loadRatings() {
+    [String] text{ps_ui_read_text(this.ratingsPath())}
+    [StringView] view{text.view()}
+    [i32] lines{view.lineCount()}
+    for([i32 mut] n{0}; n < lines; ++n) {
+      [StringView] line{view.lineAt(n)}
+      [i32] halves{convert<i32>(line.splitPart(stringFrom("\t").view(), 0).trim().parseI64Or(0))}
+      [String] key{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
+      if(halves >= 1 && halves <= 10 && key.count() > 0 && this.ratedAt.getOr(key.view(), -1) < 0) {
+        this.ratedAt.insert(key.view(), this.ratedKeys.count())
+        this.ratedValues.push(halves)
+        this.ratedKeys.push(key)
+      }
+    }
   }
 
   // A toggle ending at `right`: a flat label when off, a sunken button in the readout colour when on. Returns its
@@ -2932,6 +3128,13 @@ Lur() {
       if(released == HitKind.next) {
         this.nextPressed()
       }
+      if(released == HitKind.rating && this.current >= 0) {
+        [mut] halves{this.ratingUnder(x)}
+        if(halves == this.ratingOf(this.current)) {
+          halves = 0
+        }
+        this.setRating(this.current, halves)
+      }
       if(released == HitKind.shuffle) {
         this.shuffle = !this.shuffle
         this.bag = vector<i32>()
@@ -3574,6 +3777,10 @@ Lur() {
     this.requestKinds = keptKinds
     this.requestKeys = keptKeys
     [bool] ok{status >= 200 && status < 300}
+    if(kind == 30) {
+      this.ratingAnswer(key, ok)
+      return()
+    }
     if(kind == 3) {
       // A cover arrived in the cache.
       [i32] album{this.library.findAlbum(key.view())}
@@ -4339,6 +4546,11 @@ Lur() {
     if(thumb.count() > 0) {
       track.artLocation = this.plexLink(thumb)
     }
+    // Plex counts a rating to 10: half stars, as Lur does.
+    [i32] rated{convert<i32>(doc.asF64Or(doc.get(node, stringFrom("userRating").view()), 0.0f64) + 0.5f64)}
+    if(rated >= 1 && rated <= 10) {
+      track.rating = rated
+    }
     return(track)
   }
 
@@ -4632,6 +4844,7 @@ Lur() {
       }
     }
     this.loadPlaylists()
+    this.loadRatings()
     this.audio.setVolume(this.volume)
     if(this.playlists.count() == 0) {
       [mut] first{Playlist{}}

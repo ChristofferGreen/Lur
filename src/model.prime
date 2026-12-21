@@ -96,6 +96,9 @@ Track() {
   [String mut] artLocation{String{}}
   // Which of its source's libraries it is from (a Plex library's number), 0 where a source has just one.
   [i32 mut] shelf{0}
+  // What the server says the user thinks of it, in half stars: 0 (not rated) to 10. Only a Plex track has one here;
+  // the ratings of the others are Lur's own to keep.
+  [i32 mut] rating{0}
   // Filled by `Library.index`.
   [i32 mut] albumIndex{-1}
 }
