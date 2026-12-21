@@ -1,4 +1,4 @@
 [submodule "external/PrimeStruct"]
 	path = external/PrimeStruct
 	url = https://github.com/ChristofferGreen/PrimeStruct
-	branch = lur-canvas
+	branch = master

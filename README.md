@@ -56,8 +56,8 @@ The app's icon, a record sliding out of its sleeve, is drawn in `macos/icon.svg`
 `macos/Lur.icns` from it (with `rsvg-convert` and macOS's `iconutil`); the `.icns` is in the repository, so a build
 needs neither.
 
-The submodule follows PrimeStruct's `lur-canvas` branch, which adds the canvas, audio and HTTP parts of the native UI
-that Lur draws and plays with.
+The submodule follows PrimeStruct's `master`, which has the canvas, audio and HTTP parts of the native UI that Lur
+draws and plays with.
 
 Lur stores its playlists in `~/Library/Application Support/lur/playlists.tsv` and its settings in the app's
 preferences.

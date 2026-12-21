@@ -4575,14 +4575,14 @@ Lur() {
     }
   }
 
-  // What a text field reports: its text as it is typed (20), Return (21), and the keyboard coming and going (41).
+  // What a text field reports: its text as it is typed (20), Return (21), and the keyboard coming and going (43).
   [mut effects(heap_alloc)]
   settingsEvent([UiEvent] event) {
     [i32] slot{this.settingsSlotOf(event.widget)}
     if(this.settingsWindow == 0u64 || slot < 0) {
       return()
     }
-    if(event.code == 41) {
+    if(event.code == 43) {
       if(event.command == 1) {
         this.settingsFocus = event.widget
       } else {
