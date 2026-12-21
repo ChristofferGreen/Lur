@@ -90,6 +90,7 @@ main() {
   }
   lur.dirty = true
   lur.saveIfChanged()
+  lur.saveSession(true)
   ps_ui_quit()
   return(0)
 }

@@ -23,8 +23,12 @@ through PrimeStruct's native UI.
   removes, the list follows playback.
 - The sources panel: one section per source with its server and status, and Playlists, Albums and Artists trees with
   an A–Z range filter. Double-click a track, album or artist to add it to the shown playlist and play it, or drag it
-  into the playlist. Drag the divider to resize; the arrow or a double-click tucks the panel away. The footer switches
-  sources on and off.
+  into the playlist. Drag the divider to resize; the arrow or a double-click tucks the panel away. The footer's
+  buttons list a source in the panel or take it off the list; a source that is not listed is still on, so playlists
+  keep its tracks (a source goes on and off in Settings).
+- Lur starts where it stopped: the shown playlist and how far it was scrolled, the playing playlist and track with
+  the position in it (shown, and played from there on Play: nothing starts by itself), the open albums and artists,
+  the A–Z ranges and the scroll of the sources panel, beside the window, the volume and the switches.
 - Sources (Settings…, ⌘,): a window in the player's skin with a card for each source: its switch, how it is doing,
   and what it needs (the music folder; a Plex server and token; a Jellyfin server and API key). Connect, or Return,
   tries the server at once and the card says what came of it: the server's name and what it holds, or what went wrong
@@ -87,10 +91,12 @@ An address can be typed short: `192.168.1.10` becomes `http://192.168.1.10:32400
 pasted into the token field leaves just its `X-Plex-Token`. The first question to a server waits 8 seconds for an
 answer.
 
-A server's library is read 100 tracks at a time, two requests at once, so the player stays usable meanwhile: what has
-arrived can be browsed and played, the source's header says how far it is ("Reading 40%") and so does its card in
-Settings. If a server feels slow, Lur can write down how long each of its answers took (their kind, size and time,
-never an address, a token or a name), in `~/Library/Application Support/Lur/trace.txt`:
+A server's library is read 100 tracks at a time, two requests at once, album by album (so an album is whole as soon
+as its tracks are here), and until a page comes short, whatever total the server names. The player stays usable
+meanwhile: what has arrived can be browsed and played, the source's header says how far it is ("Reading 40%") and so does its card in
+Settings. If a server feels slow or its library looks wrong, Lur can write down what it read: each answer's kind,
+size and time, and for each page of a library how many tracks it brought and the total the server named (never an
+address, a token or a name), in `~/Library/Application Support/Lur/trace.txt`:
 
 ```sh
 defaults write com.christoffergreen.lur trace -bool true

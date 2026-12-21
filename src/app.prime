@@ -111,6 +111,23 @@ Lur() {
   [f64 mut] ratingLeft{0.0f64}
   [f64 mut] ratingFlash{0.0f64}
   [i32 mut] ratingSerial{0}
+  // Reading a server's library: how far each Plex library has been asked for (a track number, beside
+  // `plexShelves`), the same for Jellyfin, and whether Plex is asked to sort the tracks by album (until a server
+  // refuses that).
+  [vector<i32> mut] plexShelfAsked{vector<i32>()}
+  [i32 mut] jellyfinAsked{0}
+  [bool mut] plexSorted{true}
+  // What the last run left (session.tsv). The track that was current waits here for the library to hold it
+  // (`resumeKey`), with how far in it was (`resumeSeconds`, also while the track is shown and not yet opened);
+  // `pendingSeek` is where a track that is being opened should start; the scroll positions wait for their lists
+  // to be long enough. `sessionSaved` is the file as last written, and `sessionSavedAt` when.
+  [String mut] resumeKey{String{}}
+  [f64 mut] resumeSeconds{0.0f64}
+  [f64 mut] pendingSeek{0.0f64}
+  [f64 mut] wantListScroll{0.0f64}
+  [f64 mut] wantNavScroll{0.0f64}
+  [String mut] sessionSaved{String{}}
+  [f64 mut] sessionSavedAt{0.0f64}
   [AudioPlayer mut] audio{AudioPlayer{}}
   [PlaybackState mut] playback{PlaybackState.idle}
   [f64 mut] volume{0.72f64}
@@ -467,11 +484,19 @@ Lur() {
     }
     this.queue = this.flatTracks(this.playingList.view())
     this.bag = vector<i32>()
+    // The place it had, if the playing track is still there (a playlist may hold a track twice), else its first.
     [mut] at{-1}
+    if(this.position >= 0 && this.position < this.queue.count() && this.queue[this.position] == this.current) {
+      at = this.position
+    }
     for([i32 mut] i{0}; i < this.queue.count() && at < 0; ++i) {
       if(this.queue[i] == this.current) {
         at = i
       }
+    }
+    if(at < 0 && this.current < 0 && this.resumeKey.count() > 0) {
+      // The last run's track is not in the library yet: its place is kept for it.
+      return()
     }
     this.position = at
   }
@@ -615,20 +640,53 @@ Lur() {
     }
     this.bag = vector<i32>()
     this.position = at
+    // A track picked by hand starts at its start, also the one the last run left.
+    this.resumeSeconds = 0.0f64
     this.startTrack(this.queue[at])
     this.follow = true
+  }
+
+  // How far into the track playback is, in seconds. The track the last run left is shown where it was until it is
+  // played.
+  [f64 effects(none)]
+  elapsed() {
+    if(this.playback == PlaybackState.idle && this.resumeSeconds > 0.0f64) {
+      return(this.resumeSeconds)
+    }
+    return(this.audio.position())
+  }
+
+  // Moves playback to `seconds`; for the track the last run left, that is where Play will start it.
+  [mut effects(none)]
+  seekTo([f64] seconds) {
+    if(this.playback == PlaybackState.idle && this.current >= 0) {
+      this.resumeSeconds = seconds
+      return()
+    }
+    this.audio.seek(seconds)
   }
 
   [mut effects(heap_alloc)]
   startTrack([i32] track) {
     [bool] sameAlbum{this.current >= 0 && track >= 0 &&
                      this.library.tracks[this.current].albumIndex == this.library.tracks[track].albumIndex}
+    // The track the last run left goes on where it was.
+    [mut] from{0.0f64}
+    if(track == this.current && this.playback == PlaybackState.idle) {
+      from = this.resumeSeconds
+    }
+    this.resumeSeconds = 0.0f64
+    this.resumeKey = String{}
+    this.pendingSeek = from
     this.current = track
     if(!sameAlbum) {
       this.vinylOut = 0.0f64
     }
     this.audio.open(this.library.tracks[track].location)
     this.audio.setVolume(this.volume)
+    if(from > 0.0f64) {
+      this.audio.seek(from)
+    }
     this.playback = PlaybackState.loading
     this.titleClock = 0.0f64
     this.loadWaveform()
@@ -772,8 +830,8 @@ Lur() {
       return()
     }
     // A few seconds in, Previous starts the track again.
-    if(this.audio.position() > 3.0f64 && this.current >= 0) {
-      this.audio.seek(0.0f64)
+    if(this.elapsed() > 3.0f64 && this.current >= 0) {
+      this.seekTo(0.0f64)
       return()
     }
     [mut] previous{-1}
@@ -791,7 +849,7 @@ Lur() {
       }
     }
     if(previous < 0) {
-      this.audio.seek(0.0f64)
+      this.seekTo(0.0f64)
       return()
     }
     this.position = previous
@@ -1373,7 +1431,7 @@ Lur() {
     [f64] duration{this.trackDuration()}
     [f64 mut] fraction{0.0f64}
     if(duration > 0.0f64) {
-      fraction = clamp_unit(this.audio.position() / duration)
+      fraction = clamp_unit(this.elapsed() / duration)
     }
     [f64] handleX{x + 1.0f64 + (width - 74.0f64) * fraction}
     [f64] handleCenter{handleX + 36.0f64}
@@ -1408,7 +1466,7 @@ Lur() {
       p.canvas.gradient(handleX, y + 1.0f64, 72.0f64, height - 2.0f64, 0.0f64, 0x6c707d80u64, 0x3a3d4680u64, true)
       p.bevel(handleX, y + 1.0f64, 72.0f64, height - 2.0f64, 0x9a9eaab3u64, 0x15161ab3u64)
       p.rect(handleX + 72.0f64 * fraction - 0.5f64, y + 1.0f64, 1.0f64, height - 2.0f64, 0xf4f6f8e6u64)
-      [String] elapsed{clock_text(this.audio.position())}
+      [String] elapsed{clock_text(this.elapsed())}
       [f64] elapsedWidth{p.spacedWidth(12.5f64, 600, elapsed, 1.0f64)}
       p.spaced(handleCenter - elapsedWidth / 2.0f64, y + 25.0f64, 12.5f64, 600, 0x000000ccu64, elapsed, 1.0f64)
       p.spaced(handleCenter - elapsedWidth / 2.0f64, y + 24.0f64, 12.5f64, 600, 0xf4f6f8ffu64, elapsed, 1.0f64)
@@ -1924,6 +1982,13 @@ Lur() {
     }
     content = content + 8.0f64
     this.listContent = content
+    if(this.wantListScroll > 0.0f64) {
+      // Where the last run left the list, once the list is that long (or as long as it gets).
+      if(content - viewport >= this.wantListScroll || this.settled()) {
+        this.listScroll = this.wantListScroll
+        this.wantListScroll = 0.0f64
+      }
+    }
     this.listScroll = limit(this.listScroll, 0.0f64, most(0.0f64, content - viewport))
     [bool] scrolls{content > viewport}
     [f64 mut] rowWidth{524.0f64}
@@ -2249,7 +2314,7 @@ Lur() {
     [mut] y{top + 7.0f64 - this.navScroll}
     [mut] shownSections{0}
     for([i32 mut] s{0}; s < source_count(); ++s) {
-      if(this.sources[s].on) {
+      if(this.sources[s].on && this.sources[s].listed) {
         if(shownSections > 0) {
           y = y + 6.0f64
           p.rect(13.0f64, y, rowWidth, 1.0f64, 0x1f2227ffu64)
@@ -2260,22 +2325,29 @@ Lur() {
       }
     }
     if(shownSections == 0) {
-      p.textCentered(275.0f64, top + 30.0f64, 12.5f64, 400, text_dim(), stringFrom("No sources are on. Switch one on below."))
+      p.textCentered(275.0f64, top + 30.0f64, 12.5f64, 400, text_dim(), stringFrom("No sources are listed. Pick one below."))
     }
     this.navContent = y + this.navScroll - top + 6.0f64
+    if(this.wantNavScroll > 0.0f64) {
+      if(this.navContent - viewport >= this.wantNavScroll || this.settled()) {
+        this.navScroll = this.wantNavScroll
+        this.wantNavScroll = 0.0f64
+      }
+    }
     this.navScroll = limit(this.navScroll, 0.0f64, most(0.0f64, this.navContent - viewport))
     p.canvas.pop()
     if(scrolls) {
       this.drawScrollbar(537.0f64 - 12.0f64, top + 1.0f64, viewport, this.navScroll, this.navContent)
     }
 
-    // The footer: which sources are on, drawn like the Shuffle and Repeat toggles.
+    // The footer: which sources are listed above, drawn like the Shuffle and Repeat toggles. A button takes a
+    // source's section away or brings it back; the source itself goes on and off in Settings.
     [f64] footerY{top + this.navHeight + 6.0f64}
     p.label(14.0f64, footerY + 14.5f64, text_normal(), stringFrom("SOURCES"))
     [f64 mut] right{538.0f64}
     for([i32 mut] s{source_count() - 1}; s >= 0; --s) {
-      right = this.drawToggle(right, footerY, source_badge(source_of_code(s)), this.sources[s].on, HitKind.sourceToggle,
-                              s) - 2.0f64
+      right = this.drawToggle(right, footerY, source_badge(source_of_code(s)),
+                              this.sources[s].on && this.sources[s].listed, HitKind.sourceToggle, s) - 2.0f64
     }
   }
 
@@ -2283,7 +2355,7 @@ Lur() {
   sourceNames() {
     [mut] names{String{}}
     for([i32 mut] s{0}; s < source_count(); ++s) {
-      if(this.sources[s].on) {
+      if(this.sources[s].on && this.sources[s].listed) {
         if(names.count() > 0) {
           names.append(", ")
         }
@@ -2291,7 +2363,7 @@ Lur() {
       }
     }
     if(names.count() == 0) {
-      names = stringFrom("None on")
+      names = stringFrom("None listed")
     }
     return(names)
   }
@@ -2951,7 +3023,7 @@ Lur() {
     }
     if(hit.kind == HitKind.seek && this.current >= 0) {
       this.seeking = true
-      this.audio.seek(this.seekFraction(x) * this.trackDuration())
+      this.seekTo(this.seekFraction(x) * this.trackDuration())
     }
     if(hit.kind == HitKind.volume) {
       this.volumeDrag = true
@@ -3074,7 +3146,7 @@ Lur() {
       this.dragging = false
     }
     if(this.seeking) {
-      this.audio.seek(this.seekFraction(x) * this.trackDuration())
+      this.seekTo(this.seekFraction(x) * this.trackDuration())
     }
     if(this.volumeDrag) {
       this.setVolumeAt(x)
@@ -3148,7 +3220,15 @@ Lur() {
         this.setPlaylistOpen(!this.libOpen)
       }
       if(released == HitKind.sourceToggle && at >= 0) {
-        this.setSourceOn(this.hits[at].index, !this.sources[this.hits[at].index].on)
+        // The footer lists a source in the panel or takes it off the list; its music stays where it is. Only a
+        // source that is off is switched on by it.
+        [i32] s{this.hits[at].index}
+        if(this.sources[s].on) {
+          this.sources[s].listed = !this.sources[s].listed
+          this.dirty = true
+        } else {
+          this.setSourceOn(s, true)
+        }
       }
     }
     if(this.dragging && this.hovered(12.0f64, list_top(), 526.0f64, this.listBottom() - list_top())) {
@@ -3171,9 +3251,11 @@ Lur() {
     }
     if(inside(x, y, 12.0f64, list_top(), 526.0f64, this.listBottom() - list_top())) {
       this.listScroll = most(0.0f64, this.listScroll + distance)
+      this.wantListScroll = 0.0f64
     }
     if(!this.sourcesCollapsed && inside(x, y, 12.0f64, this.navTop(), 526.0f64, this.navHeight)) {
       this.navScroll = most(0.0f64, this.navScroll + distance)
+      this.wantNavScroll = 0.0f64
     }
   }
 
@@ -3210,10 +3292,10 @@ Lur() {
       }
     }
     if(key == key_left() && this.current >= 0) {
-      this.audio.seek(most(0.0f64, this.audio.position() - 5.0f64))
+      this.seekTo(most(0.0f64, this.elapsed() - 5.0f64))
     }
     if(key == key_right() && this.current >= 0) {
-      this.audio.seek(least(this.trackDuration(), this.audio.position() + 5.0f64))
+      this.seekTo(least(this.trackDuration(), this.elapsed() + 5.0f64))
     }
     if(key == key_up() || key == key_down()) {
       this.moveSelection(key == key_down())
@@ -3375,6 +3457,7 @@ Lur() {
     }
     this.shown = this.playlists[index].id
     this.listScroll = 0.0f64
+    this.wantListScroll = 0.0f64
     this.listSelection = String{}
     this.filter = String{}
     if(!this.playlists[index].loaded) {
@@ -3570,6 +3653,7 @@ Lur() {
     this.sources[s].on = on
     this.dirty = true
     if(on) {
+      this.sources[s].listed = true
       this.connectSource(s)
       this.sourcesCollapsed = false
     } else {
@@ -3711,6 +3795,16 @@ Lur() {
     this.current = -1
     if(currentKey.count() > 0) {
       this.current = this.library.findTrack(currentKey.view())
+    }
+    if(this.current < 0 && this.resumeKey.count() > 0 && this.playback == PlaybackState.idle) {
+      // The track the last run left is in the library now: it is shown, ready to go on where it was.
+      [i32] found{this.library.findTrack(this.resumeKey.view())}
+      if(found >= 0) {
+        this.current = found
+        this.resumeKey = String{}
+        this.loadWaveform()
+        this.ensureTimer()
+      }
     }
     if(this.playingList.count() > 0) {
       this.refreshQueue()
@@ -3949,10 +4043,20 @@ Lur() {
     [mut] url{own(this.plexUrl)}
     url.append("/library/sections/")
     url = url + stringFromI32(shelf)
-    url.append("/all?type=10&X-Plex-Container-Start=")
+    url.append("/all?type=10")
+    if(this.plexSorted) {
+      // Album by album, as Plex's own player asks: an album is whole as soon as its page is here, where the
+      // server's own order (by track title) would leave every album with a song or two until the end.
+      url.append("&sort=artist.titleSort,album.titleSort,album.year,track.absoluteIndex,track.index,track.titleSort,track.id")
+    }
+    url.append("&X-Plex-Container-Start=")
     url = url + stringFromI32(start)
     url.append("&X-Plex-Container-Size=")
     url = url + stringFromI32(page_size())
+    [i32] at{this.plexShelfAt(shelf)}
+    if(at >= 0 && start + page_size() > this.plexShelfAsked[at]) {
+      this.plexShelfAsked[at] = start + page_size()
+    }
     this.plexPagesLeft = this.plexPagesLeft + 1
     this.enqueue(11, key, url)
   }
@@ -4047,7 +4151,8 @@ Lur() {
       this.sources[1].loading = false
       this.reindex()
       if(this.tracing) {
-        this.note(stringFrom("plex library read: ") + stringFromI32(loaded) + stringFrom(" tracks"))
+        this.note(stringFrom("plex library read: ") + stringFromI32(loaded) + stringFrom(" tracks, ") +
+                  stringFromI32(this.sourceAlbums[1]) + stringFrom(" albums"))
       }
       return()
     }
@@ -4091,6 +4196,13 @@ Lur() {
       return()
     }
     if(!ok) {
+      if(this.plexSorted && start == 0 && status >= 400 && status != 401 && status != 403) {
+        // A server that does not know the sorting: its own order then.
+        this.plexSorted = false
+        this.note(stringFrom("plex: sorted reading refused, status ") + stringFromI32(status))
+        this.plexAskPage(shelf, start, tries)
+        return()
+      }
       if(tries < 2 && status != 401 && status != 403) {
         this.plexAskPage(shelf, start, tries + 1)
       } else {
@@ -4109,6 +4221,7 @@ Lur() {
     [i32] items{doc.get(container, stringFrom("Metadata").view())}
     [mut] node{doc.firstChild(items)}
     [mut] count{0}
+    [i32] before{this.library.tracks.count()}
     while(node >= 0) {
       [mut] track{this.plexTrack(doc, node)}
       track.shelf = shelf
@@ -4116,22 +4229,42 @@ Lur() {
       count = count + 1
       node = doc.nextSibling(node)
     }
-    if(start == 0) {
-      // The first page says how much there is: the rest is asked for now. A server that sends everything at once
-      // says the same number as it sent.
-      [i32 mut] total{doc.asI32Or(doc.get(container, stringFrom("totalSize").view()), count)}
-      if(total < count) {
-        total = count
-      }
-      this.plexShelfTotals[at] = total
-      this.settingsLaidOut()
-      if(count > 0) {
-        for([i32 mut] next{count}; next < total; next = next + page_size()) {
-          this.plexAskPage(shelf, next, 0)
-        }
+    [i32] added{this.library.tracks.count() - before}
+    [i32] said{doc.asI32Or(doc.get(container, stringFrom("totalSize").view()), -1)}
+    if(this.tracing) {
+      [mut] line{stringFrom("plex page: library ")}
+      line = line + stringFromI32(shelf)
+      line.append(", from ")
+      line = line + stringFromI32(start)
+      line.append(": ")
+      line = line + stringFromI32(count)
+      line.append(" tracks (")
+      line = line + stringFromI32(added)
+      line.append(" new), server total ")
+      line = line + stringFromI32(said)
+      this.note(line)
+    }
+    if(start == 0 && count > 0) {
+      // The first page says how much there is: the rest is asked for now.
+      for([i32 mut] next{count}; next < said; next = next + page_size()) {
+        this.plexAskPage(shelf, next, 0)
       }
     }
-    this.plexShelfLoaded[at] = this.plexShelfLoaded[at] + count
+    this.plexShelfLoaded[at] = this.plexShelfLoaded[at] + added
+    // The server's total is not taken on trust (one may say none, or a library may grow meanwhile): a full page
+    // that is the last one asked for has the next one asked for, until a page comes short or brings nothing new.
+    // A server that sends everything at once sends more than a page, and is not asked again.
+    if(count == page_size() && added > 0 && start + count >= this.plexShelfAsked[at]) {
+      this.plexAskPage(shelf, start + count, 0)
+    }
+    [mut] total{said}
+    if(total < this.plexShelfLoaded[at]) {
+      total = this.plexShelfLoaded[at]
+    }
+    if(total != this.plexShelfTotals[at]) {
+      this.plexShelfTotals[at] = total
+      this.settingsLaidOut()
+    }
     this.plexProgress()
   }
 
@@ -4195,10 +4328,15 @@ Lur() {
     [mut] url{own(this.jellyfinUrl)}
     url.append("/Users/")
     url = url + own(this.jellyfinUser)
-    url.append("/Items?IncludeItemTypes=Audio&Recursive=true&Fields=MediaSources,Genres&StartIndex=")
+    // Album by album, so that an album is whole as soon as its page is here.
+    url.append("/Items?IncludeItemTypes=Audio&Recursive=true&Fields=MediaSources,Genres")
+    url.append("&SortBy=AlbumArtist,Album,ParentIndexNumber,IndexNumber,SortName&StartIndex=")
     url = url + stringFromI32(start)
     url.append("&Limit=")
     url = url + stringFromI32(page_size())
+    if(start + page_size() > this.jellyfinAsked) {
+      this.jellyfinAsked = start + page_size()
+    }
     this.jellyfinPagesLeft = this.jellyfinPagesLeft + 1
     this.enqueue(21, key, url)
   }
@@ -4254,24 +4392,28 @@ Lur() {
     [i32] items{doc.get(doc.root(), stringFrom("Items").view())}
     [mut] node{doc.firstChild(items)}
     [mut] count{0}
+    [i32] before{this.library.tracks.count()}
     while(node >= 0) {
       this.library.addTrack(this.jellyfinTrack(doc, node))
       count = count + 1
       node = doc.nextSibling(node)
     }
-    if(start == 0) {
-      [i32 mut] total{doc.asI32Or(doc.get(doc.root(), stringFrom("TotalRecordCount").view()), count)}
-      if(total < count) {
-        total = count
-      }
-      this.jellyfinTotal = total
-      if(count > 0) {
-        for([i32 mut] next{count}; next < total; next = next + page_size()) {
-          this.jellyfinAskPage(next, 0)
-        }
+    [i32] added{this.library.tracks.count() - before}
+    [i32] said{doc.asI32Or(doc.get(doc.root(), stringFrom("TotalRecordCount").view()), -1)}
+    if(start == 0 && count > 0) {
+      for([i32 mut] next{count}; next < said; next = next + page_size()) {
+        this.jellyfinAskPage(next, 0)
       }
     }
-    this.jellyfinLoaded = this.jellyfinLoaded + count
+    this.jellyfinLoaded = this.jellyfinLoaded + added
+    // As with Plex: the total is not taken on trust, a full last page has the next one asked for.
+    if(count == page_size() && added > 0 && start + count >= this.jellyfinAsked) {
+      this.jellyfinAskPage(start + count, 0)
+    }
+    this.jellyfinTotal = said
+    if(this.jellyfinTotal < this.jellyfinLoaded) {
+      this.jellyfinTotal = this.jellyfinLoaded
+    }
     this.jellyfinProgress()
   }
 
@@ -4343,6 +4485,7 @@ Lur() {
       this.plexShelfIds = vector<String>()
       this.plexShelfTotals = vector<i32>()
       this.plexShelfLoaded = vector<i32>()
+      this.plexShelfAsked = vector<i32>()
       this.plexShelfOn = vector<i32>()
       while(node >= 0) {
         if(doc.text(doc.get(node, stringFrom("type").view())).equalsText("artist")) {
@@ -4363,6 +4506,7 @@ Lur() {
             this.plexShelfIds.push(id)
             this.plexShelfTotals.push(-1)
             this.plexShelfLoaded.push(0)
+            this.plexShelfAsked.push(0)
           }
         }
         node = doc.nextSibling(node)
@@ -4432,6 +4576,7 @@ Lur() {
     this.plexShelfIds = vector<String>()
     this.plexShelfTotals = vector<i32>()
     this.plexShelfLoaded = vector<i32>()
+    this.plexShelfAsked = vector<i32>()
     this.plexShelfOn = vector<i32>()
     this.settingsLaidOut()
   }
@@ -4476,6 +4621,7 @@ Lur() {
       return()
     }
     this.plexShelfLoaded[at] = 0
+    this.plexShelfAsked[at] = 0
     if(on) {
       if(this.plexIndexAt < 1) {
         this.plexIndexAt = 1
@@ -4585,6 +4731,7 @@ Lur() {
     this.jellyfinIndexAt = 1
     this.jellyfinPagesLeft = 0
     this.jellyfinLoaded = 0
+    this.jellyfinAsked = 0
     this.jellyfinTotal = 0
     this.jellyfinAskPage(0, 0)
     this.trackRequest(http_get(lists, this.jellyfinHeaders()), 22, String{})
@@ -4778,6 +4925,9 @@ Lur() {
     ps_ui_pref_set_bool("sourceLocal", this.sources[0].on)
     ps_ui_pref_set_bool("sourcePlex", this.sources[1].on)
     ps_ui_pref_set_bool("sourceJellyfin", this.sources[2].on)
+    ps_ui_pref_set_bool("listLocal", this.sources[0].listed)
+    ps_ui_pref_set_bool("listPlex", this.sources[1].listed)
+    ps_ui_pref_set_bool("listJellyfin", this.sources[2].listed)
     ps_ui_pref_list_clear("shownPlaylist")
     ps_ui_pref_list_add("shownPlaylist", this.shown)
   }
@@ -4790,6 +4940,168 @@ Lur() {
     this.dirty = false
     this.savePlaylists()
     this.savePreferences()
+  }
+
+  // --- The session: what the next run starts from --------------------------------------------------------------
+
+  // Whether every source that is on has been read: nothing connecting, nothing still arriving.
+  [bool effects(none)]
+  settled() {
+    [mut] still{this.jobsFlying > 0 || this.jobNext < this.jobKinds.count()}
+    for([i32 mut] s{0}; s < this.sources.count(); ++s) {
+      if(this.sources[s].on && (this.sources[s].status == SourceStatus.connecting || this.sources[s].loading)) {
+        still = true
+      }
+    }
+    return(!still)
+  }
+
+  [String effects(heap_alloc)]
+  sessionPath() {
+    return(own(this.dataFolder) + stringFrom("/session.tsv"))
+  }
+
+  // The session as session.tsv holds it, a line a thing, tabs between its parts:
+  //   playing  <playlist id>  <place in it>  <milliseconds into the track>  <track key>
+  //   list     <scroll>  <selected row>          nav  <scroll>  <selected item>
+  //   source   <code>  <playlists open>  <albums open>  <artists open>  <album range>  <artist range>
+  //   open     <key of an open row>
+  // What is shown, the window and the switches are preferences (see `savePreferences`).
+  [String effects(heap_alloc)]
+  sessionText([bool] exact) {
+    [mut] out{stringFrom("playing\t")}
+    out = out + one_line(this.playingList.view())
+    out.append("\t")
+    out = out + stringFromI32(this.position)
+    out.append("\t")
+    [mut] key{own(this.resumeKey)}
+    [mut] seconds{this.resumeSeconds}
+    if(this.current >= 0 && this.current < this.library.tracks.count()) {
+      key = this.library.tracks[this.current].key
+      seconds = this.elapsed()
+      if(this.playback == PlaybackState.playing && !exact) {
+        // Playing moves it all the time: every five seconds is often enough to write it down.
+        seconds = round_down(seconds / 5.0f64) * 5.0f64
+      }
+      if(this.playback == PlaybackState.ended || this.playback == PlaybackState.loading) {
+        seconds = this.pendingSeek
+      }
+    }
+    out = out + stringFromI32(convert<i32>(seconds * 1000.0f64))
+    out.append("\t")
+    out = out + one_line(key.view())
+    out.append("\nlist\t")
+    [mut] listAt{this.listScroll}
+    if(this.wantListScroll > 0.0f64) {
+      listAt = this.wantListScroll
+    }
+    out = out + stringFromI32(convert<i32>(listAt))
+    out.append("\t")
+    out = out + one_line(this.listSelection.view())
+    out.append("\nnav\t")
+    [mut] navAt{this.navScroll}
+    if(this.wantNavScroll > 0.0f64) {
+      navAt = this.wantNavScroll
+    }
+    out = out + stringFromI32(convert<i32>(navAt))
+    out.append("\t")
+    out = out + one_line(this.navSelection.view())
+    out.append("\n")
+    for([i32 mut] s{0}; s < this.sources.count(); ++s) {
+      out.append("source\t")
+      out = out + stringFromI32(s)
+      out.append("\t")
+      out = out + stringFromI32(flag_number(this.sources[s].playlistsOpen))
+      out.append("\t")
+      out = out + stringFromI32(flag_number(this.sources[s].albumsOpen))
+      out.append("\t")
+      out = out + stringFromI32(flag_number(this.sources[s].artistsOpen))
+      out.append("\t")
+      out = out + stringFromI32(this.sources[s].albumFrom)
+      out.append("\t")
+      out = out + stringFromI32(this.sources[s].albumTo)
+      out.append("\t")
+      out = out + stringFromI32(this.sources[s].artistFrom)
+      out.append("\t")
+      out = out + stringFromI32(this.sources[s].artistTo)
+      out.append("\n")
+    }
+    for([i32 mut] i{0}; i < this.openKeys.count(); ++i) {
+      out.append("open\t")
+      out = out + one_line(this.openKeys[i].view())
+      out.append("\n")
+    }
+    return(out)
+  }
+
+  // Writes the session if it changed, at most once a second (`now` writes it whatever the time, for the end of
+  // the run).
+  [mut effects(heap_alloc)]
+  saveSession([bool] now) {
+    [f64] time{clock_ms()}
+    if(!now && time - this.sessionSavedAt < 1000.0f64) {
+      return()
+    }
+    [String] text{this.sessionText(now)}
+    if(text.view().equals(this.sessionSaved.view())) {
+      return()
+    }
+    ps_ui_write_text(this.sessionPath(), text)
+    this.sessionSaved = text
+    this.sessionSavedAt = time
+  }
+
+  [mut effects(heap_alloc)]
+  loadSession() {
+    [String] text{ps_ui_read_text(this.sessionPath())}
+    [StringView] view{text.view()}
+    [i32] lines{view.lineCount()}
+    for([i32 mut] n{0}; n < lines; ++n) {
+      [StringView] line{view.lineAt(n)}
+      [StringView] kind{line.splitPart(stringFrom("\t").view(), 0)}
+      if(kind.equalsText("playing")) {
+        this.playingList = line.splitPart(stringFrom("\t").view(), 1).toOwned()
+        this.position = tab_number(line, 2)
+        this.resumeSeconds = convert<f64>(tab_number(line, 3)) / 1000.0f64
+        this.resumeKey = line.splitPart(stringFrom("\t").view(), 4).toOwned()
+        if(this.resumeKey.count() == 0) {
+          this.playingList = String{}
+          this.position = -1
+          this.resumeSeconds = 0.0f64
+        }
+      }
+      if(kind.equalsText("list")) {
+        this.wantListScroll = convert<f64>(tab_number(line, 1))
+        // A row is known by its place among the entries, which only Lur's own playlists keep between runs.
+        if(this.shown.view().startsWith(stringFrom("local-").view())) {
+          this.listSelection = line.splitPart(stringFrom("\t").view(), 2).toOwned()
+        }
+      }
+      if(kind.equalsText("nav")) {
+        this.wantNavScroll = convert<f64>(tab_number(line, 1))
+        this.navSelection = line.splitPart(stringFrom("\t").view(), 2).toOwned()
+      }
+      if(kind.equalsText("source")) {
+        [i32] s{tab_number(line, 1)}
+        if(s >= 0 && s < this.sources.count()) {
+          this.sources[s].playlistsOpen = tab_number(line, 2) == 1
+          this.sources[s].albumsOpen = tab_number(line, 3) == 1
+          this.sources[s].artistsOpen = tab_number(line, 4) == 1
+          this.sources[s].albumFrom = tab_number(line, 5)
+          this.sources[s].albumTo = tab_number(line, 6)
+          this.sources[s].artistFrom = tab_number(line, 7)
+          this.sources[s].artistTo = tab_number(line, 8)
+        }
+      }
+      if(kind.equalsText("open")) {
+        [String] key{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
+        [bool] ownRow{key.view().startsWith(stringFrom("pl:local-").view())}
+        [bool] otherRow{key.view().startsWith(stringFrom("pl:").view()) && !ownRow}
+        if(key.count() > 0 && !otherRow) {
+          this.openKeys.push(key)
+        }
+      }
+    }
   }
 
   [mut effects(heap_alloc)]
@@ -4805,6 +5117,9 @@ Lur() {
     this.sources[0].on = ps_ui_pref_get_bool("sourceLocal", true)
     this.sources[1].on = ps_ui_pref_get_bool("sourcePlex", false)
     this.sources[2].on = ps_ui_pref_get_bool("sourceJellyfin", false)
+    this.sources[0].listed = ps_ui_pref_get_bool("listLocal", true)
+    this.sources[1].listed = ps_ui_pref_get_bool("listPlex", true)
+    this.sources[2].listed = ps_ui_pref_get_bool("listJellyfin", true)
     if(ps_ui_pref_list_count("shownPlaylist") > 0) {
       this.shown = ps_ui_pref_list_get("shownPlaylist", 0)
     }
@@ -4845,6 +5160,7 @@ Lur() {
     }
     this.loadPlaylists()
     this.loadRatings()
+    this.loadSession()
     this.audio.setVolume(this.volume)
     if(this.playlists.count() == 0) {
       [mut] first{Playlist{}}
@@ -4963,6 +5279,13 @@ Lur() {
         this.trackEnded()
       } else {
         this.playback = state
+        if(state == PlaybackState.playing && this.pendingSeek > 0.0f64) {
+          // Where the last run left the track, in case the player was not ready to move there when it opened.
+          if(this.audio.position() < this.pendingSeek - 2.0f64) {
+            this.audio.seek(this.pendingSeek)
+          }
+          this.pendingSeek = 0.0f64
+        }
         if(state == PlaybackState.failed && this.current >= 0) {
           this.showFlash(stringFrom("Can’t play “") + own(this.library.tracks[this.current].title) +
                          stringFrom("”"))
@@ -4994,6 +5317,7 @@ Lur() {
       this.openSettings()
     }
     this.saveIfChanged()
+    this.saveSession(false)
     return(true)
   }
 

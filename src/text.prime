@@ -271,3 +271,18 @@ job_kind([i32] kind) {
 part_number([StringView] key, [i32] index) {
   return(convert<i32>(key.splitPart(stringFrom("|").view(), index).trim().parseI64Or(0)))
 }
+
+// The number that is part `index` of a line whose parts have tabs between them, 0 for none.
+[i32 effects(heap_alloc)]
+tab_number([StringView] line, [i32] index) {
+  return(convert<i32>(line.splitPart(stringFrom("\t").view(), index).trim().parseI64Or(0)))
+}
+
+// 1 for true, 0 for false: how a switch is written to a file.
+[i32 effects(none)]
+flag_number([bool] flag) {
+  if(flag) {
+    return(1)
+  }
+  return(0)
+}

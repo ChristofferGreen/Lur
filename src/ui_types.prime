@@ -130,6 +130,9 @@ SourceState() {
   [String mut] hint{String{}}
   // Its library is still being read: what is there so far can be used.
   [bool mut] loading{false}
+  // Its section is listed in the sources panel (the footer's buttons). A source that is on and not listed still
+  // plays: its tracks stay in the playlists.
+  [bool mut] listed{true}
   // The open parts of its tree in the sources panel.
   [bool mut] playlistsOpen{true}
   [bool mut] albumsOpen{false}
