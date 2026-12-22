@@ -9,15 +9,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 2: Automated Test Architecture & CI
 
-### T4 — Add `primec --test` unit test suite for pure modules
-- **Scope:** Create `tests/unit/` with fast VM-runnable `[test]` suites covering:
-  - `tests/unit/genre_test.prime` (`src/genre.prime`: ID3 numeric codes, `;`-delimited multi-genre splitting, edge cases)
-  - `tests/unit/text_test.prime` (`src/text.prime`: URL normalization, `X-Plex-Token` extraction, duration/bitrate formatting)
-  - `tests/unit/model_test.prime` (`src/model.prime`: `Library.index()`, album grouping, sorting, source code/name conversions)
-- **Acceptance criteria:**
-  - All unit test files pass via `external/PrimeStruct/build-release/primec --test <file>`.
-  - No macOS UI or network access is required to run them.
-
 ### T7 — Add `tools/check.sh` verification entry point and GitHub Actions CI
 - **Scope:** Add `tools/check.sh` that runs: (1) `primec --test` across `tests/unit/`, (2) `primec --lint=raise`, (3) headless scenario tests, and (4) `appkit` build (when on macOS). Add `.github/workflows/ci.yml` invoking the check suite.
 - **Acceptance criteria:**

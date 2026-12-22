@@ -6,4 +6,5 @@
 - 2026-12-23 (`7b2e2a2`) — T2: Isolate `appkit` (`out/appkit/lur`) and `headless` (`out/headless/lur`) build outputs
 - 2026-12-23 (`436804c`) — T3: Move demo fixtures from `test/library/` to `fixtures/library/` and update script/doc references
 - 2026-12-23 (`7ba1a27`) — T6: Add 13 HTTP integration tests (`tests/integration/test_servers.py`) against `tools/serve_demo_servers.py`
-- 2026-12-23 (`95e9bc2`) — T5: Add 6-scenario headless SVG assertion suite (`tests/headless/run_scenarios.py`) and make `cairocffi` import lazy in `tools/make_demo_library.py`
+- 2026-12-23 (`cf8f1e3`) — T5: Add 6-scenario headless SVG assertion suite (`tests/headless/run_scenarios.py`) and make `cairocffi` import lazy in `tools/make_demo_library.py`
+- 2026-12-23 (`0009859`) — T4: Add 16 `primec --test` unit tests in `tests/unit/` (`genre_test.prime`, `text_test.prime`, `model_test.prime`)
