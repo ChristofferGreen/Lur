@@ -5,12 +5,7 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 1: Repository Hygiene & Build Isolation
 
-### T3 — Move demo fixtures from `test/library/` to `fixtures/library/`
-- **Scope:** Move `test/library/` to `fixtures/library/` so `tests/` is reserved exclusively for automated tests. Update references in `tools/render.sh`, `tools/make_demo_library.py`, `tools/make_demo_servers.py`, `tools/make_demo_state.py`, and `README.md`.
-- **Acceptance criteria:**
-  - `test/library/` no longer exists; `fixtures/library/` holds all demo albums/sidecars/covers.
-  - `tools/render.sh` completes cleanly using `fixtures/library`.
-  - No stale references to `test/library` remain in tracked scripts or docs.
+*(All Phase 1 items complete — see `completed.md`.)*
 
 ## Phase 2: Automated Test Architecture & CI
 
