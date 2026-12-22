@@ -1,0 +1,134 @@
+// Unit tests for src/model.prime.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/test/*
+import<"../../src/genre.prime">
+import<"../../src/model.prime">
+
+[Track effects(heap_alloc)]
+make_track([String copy] key, [SourceKind] source, [String copy] title, [String copy] artist, [String copy] album,
+           [String copy] albumArtist, [i32] disc, [i32] number, [f64] duration, [String copy] genre) {
+  [Track mut] t{Track{}}
+  t.key = key
+  t.source = source
+  t.title = title
+  t.artist = artist
+  t.album = album
+  t.albumArtist = albumArtist
+  t.disc = disc
+  t.number = number
+  t.duration = duration
+  t.genre = genre
+  return(t)
+}
+
+[test void effects(heap_alloc)]
+test_source_metadata() {
+  check(source_count() == 3)
+
+  check(source_code(SourceKind.local) == 0)
+  check(source_code(SourceKind.plex) == 1)
+  check(source_code(SourceKind.jellyfin) == 2)
+
+  check(source_of_code(0) == SourceKind.local)
+  check(source_of_code(1) == SourceKind.plex)
+  check(source_of_code(2) == SourceKind.jellyfin)
+  check(source_of_code(99) == SourceKind.local)
+
+  check(source_name(SourceKind.local).equalsText("Local"))
+  check(source_name(SourceKind.plex).equalsText("Plex"))
+  check(source_name(SourceKind.jellyfin).equalsText("Jellyfin"))
+
+  check(source_badge(SourceKind.local).equalsText("LOCAL"))
+  check(source_badge(SourceKind.plex).equalsText("PLEX"))
+  check(source_badge(SourceKind.jellyfin).equalsText("JELLYFIN"))
+}
+
+[test void effects(heap_alloc)]
+test_sort_key_and_formatters() {
+  check(sort_key(stringFrom("The Beatles").view()).equalsText("beatles"))
+  check(sort_key(stringFrom("  the cure").view()).equalsText("cure"))
+  check(sort_key(stringFrom("Radiohead").view()).equalsText("radiohead"))
+  check(sort_key(stringFrom("Theatre").view()).equalsText("theatre"))
+
+  check(letter_index(stringFrom("The Beatles").view()) == 2)
+  check(letter_index(stringFrom("ABBA").view()) == 1)
+  check(letter_index(stringFrom("Zappa").view()) == 26)
+  check(letter_index(stringFrom("1984").view()) == 0)
+
+  check(clock_text(0.0f64).equalsText("00:00"))
+  check(clock_text(-5.0f64).equalsText("00:00"))
+  check(clock_text(65.0f64).equalsText("01:05"))
+  check(clock_text(3661.0f64).equalsText("1:01:01"))
+
+  check(grouped_number(1024).equalsText("1,024"))
+  check(grouped_number(42).equalsText("42"))
+  check(two_digits(7).equalsText("07"))
+  check(two_digits(12).equalsText("12"))
+}
+
+[test void effects(heap_alloc)]
+test_library_index_grouping_and_sorting() {
+  [Library mut] lib{Library{}}
+
+  // Add tracks out of order across two albums and two sources.
+  lib.addTrack(make_track(stringFrom("0:b2"), SourceKind.local, stringFrom("Track 2"), stringFrom("Artist A"),
+                          stringFrom("Beta"), stringFrom(""), 1, 2, 180.0f64, stringFrom("")))
+  lib.addTrack(make_track(stringFrom("0:b1"), SourceKind.local, stringFrom("Track 1"), stringFrom("Artist A"),
+                          stringFrom("Beta"), stringFrom(""), 1, 1, 120.0f64, stringFrom("Rock")))
+  lib.addTrack(make_track(stringFrom("0:bd2"), SourceKind.local, stringFrom("Disc 2 Track 1"), stringFrom("Artist A"),
+                          stringFrom("Beta"), stringFrom(""), 2, 1, 200.0f64, stringFrom("")))
+  lib.addTrack(make_track(stringFrom("1:a1"), SourceKind.plex, stringFrom("Alpha One"), stringFrom("The Zeta"),
+                          stringFrom("The Alpha"), stringFrom("The Zeta"), 1, 1, 90.0f64, stringFrom("Jazz")))
+
+  lib.index()
+
+  // findTrack lookup (present, absent, and replacement).
+  check(lib.findTrack(stringFrom("0:b2").view()) == 0)
+  check(lib.findTrack(stringFrom("1:a1").view()) == 3)
+  check(lib.findTrack(stringFrom("0:missing").view()) == -1)
+
+  // Album grouping.
+  check(lib.albums.count() == 2)
+  [i32] betaIdx{lib.findAlbum(stringFrom("0:artist a/beta").view())}
+  [i32] alphaIdx{lib.findAlbum(stringFrom("1:the zeta/the alpha").view())}
+  check(betaIdx >= 0)
+  check(alphaIdx >= 0)
+
+  check(lib.albums[betaIdx].count == 3)
+  check(lib.albums[betaIdx].duration == 500.0f64)
+  // Genre falls back to the first track that names one.
+  check(lib.albums[betaIdx].genre.equalsText("Rock"))
+
+  // Track sorting inside Beta: disc 1 #1, disc 1 #2, disc 2 #1.
+  check(lib.tracks[lib.trackOf(betaIdx, 0)].key.equalsText("0:b1"))
+  check(lib.tracks[lib.trackOf(betaIdx, 1)].key.equalsText("0:b2"))
+  check(lib.tracks[lib.trackOf(betaIdx, 2)].key.equalsText("0:bd2"))
+
+  // sortedAlbums ignores leading "The ": "The Alpha" sorts before "Beta".
+  check(lib.sortedAlbums.count() == 2)
+  check(lib.sortedAlbums[0] == alphaIdx)
+  check(lib.sortedAlbums[1] == betaIdx)
+
+  // Artists collected and sorted by sort_key: "Artist A" before "The Zeta".
+  check(lib.artists.count() == 2)
+  check(lib.artists[0].equalsText("Artist A"))
+  check(lib.artists[1].equalsText("The Zeta"))
+  check(lib.artistSources[0] == 0)
+  check(lib.artistSources[1] == 1)
+
+  // Replacing a track with the same key updates in place.
+  lib.addTrack(make_track(stringFrom("0:b1"), SourceKind.local, stringFrom("Track 1 Remaster"), stringFrom("Artist A"),
+                          stringFrom("Beta"), stringFrom(""), 1, 1, 125.0f64, stringFrom("Rock")))
+  check(lib.tracks.count() == 4)
+  check(lib.tracks[lib.findTrack(stringFrom("0:b1").view())].title.equalsText("Track 1 Remaster"))
+
+  // dropSource removes only that source's tracks.
+  lib.dropSource(SourceKind.plex)
+  check(lib.tracks.count() == 3)
+  check(lib.findTrack(stringFrom("1:a1").view()) == -1)
+  check(lib.findTrack(stringFrom("0:b1").view()) >= 0)
+}

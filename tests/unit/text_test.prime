@@ -1,0 +1,86 @@
+// Unit tests for src/text.prime.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/test/*
+import /std/ui/native/*
+import<"../../src/model.prime">
+import<"../../src/genre.prime">
+import<"../../src/text.prime">
+
+[test void effects(heap_alloc)]
+test_one_line() {
+  check(one_line(stringFrom("a\tb\nc\r\nd").view()).equalsText("a b c  d"))
+  check(one_line(stringFrom("clean text").view()).equalsText("clean text"))
+  check(one_line(stringFrom("").view()).equalsText(""))
+}
+
+[test void effects(heap_alloc)]
+test_folder_name() {
+  check(folder_name(stringFrom("/Users/me/Music").view()).equalsText("Music"))
+  check(folder_name(stringFrom("/Users/me/Music/").view()).equalsText("Music"))
+  check(folder_name(stringFrom("Music").view()).equalsText("Music"))
+  check(folder_name(stringFrom("/").view()).equalsText(""))
+}
+
+[test void effects(heap_alloc)]
+test_host_and_trim_slash() {
+  check(host_of(stringFrom("http://nas.local:32400/library").view()).equalsText("nas.local"))
+  check(host_of(stringFrom("https://music.example.com/").view()).equalsText("music.example.com"))
+  check(host_of(stringFrom("nas.local:8096").view()).equalsText("nas.local"))
+  check(host_port_of(stringFrom("http://nas.local:32400/").view()).equalsText("nas.local:32400"))
+  check(host_port_of(stringFrom("nas.local:8096/items").view()).equalsText("nas.local:8096"))
+  check(trim_slash(stringFrom("http://nas.local:32400///").view()).equalsText("http://nas.local:32400"))
+  check(trim_slash(stringFrom("http://nas.local:32400").view()).equalsText("http://nas.local:32400"))
+}
+
+[test void effects(heap_alloc)]
+test_server_address() {
+  check(server_address(stringFrom("nas.local").view(), 32400).equalsText("http://nas.local:32400"))
+  check(server_address(stringFrom("  nas.local/web  ").view(), 32400).equalsText("http://nas.local:32400"))
+  check(server_address(stringFrom("nas.local:8096").view(), 32400).equalsText("http://nas.local:8096"))
+  check(server_address(stringFrom("https://music.example.com/path?a=1#frag").view(), 32400).equalsText("https://music.example.com"))
+  check(server_address(stringFrom("http://[::1]:32400/").view(), 32400).equalsText("http://[::1]:32400"))
+  check(server_address(stringFrom("[::1]").view(), 8096).equalsText("http://[::1]:8096"))
+  check(server_address(stringFrom("   ").view(), 32400).equalsText(""))
+  check(server_address(stringFrom("http://").view(), 32400).equalsText(""))
+}
+
+[test void effects(heap_alloc)]
+test_token_in() {
+  check(token_in(stringFrom("abc123").view()).equalsText("abc123"))
+  check(token_in(stringFrom("  abc123  ").view()).equalsText("abc123"))
+  check(token_in(stringFrom("http://nas.local:32400/library/sections?X-Plex-Token=mySecret123").view()).equalsText("mySecret123"))
+  check(token_in(stringFrom("http://nas.local:32400/library?a=1&X-Plex-Token=tok_42&b=2#top").view()).equalsText("tok_42"))
+  check(token_in(stringFrom("https://host/p?X-Plex-Token=xyz#frag").view()).equalsText("xyz"))
+}
+
+[test void effects(heap_alloc)]
+test_counted() {
+  check(counted(0, stringFrom("track"), stringFrom("tracks")).equalsText("0 tracks"))
+  check(counted(1, stringFrom("track"), stringFrom("tracks")).equalsText("1 track"))
+  check(counted(1204, stringFrom("track"), stringFrom("tracks")).equalsText("1,204 tracks"))
+  check(counted(1000000, stringFrom("byte"), stringFrom("bytes")).equalsText("1,000,000 bytes"))
+}
+
+[test void effects(heap_alloc)]
+test_url_encode() {
+  check(url_encode(stringFrom("azAZ09-._~").view()).equalsText("azAZ09-._~"))
+  check(url_encode(stringFrom("a b/c?d&e=f").view()).equalsText("a%20b%2Fc%3Fd%26e%3Df"))
+  check(url_encode(stringFrom("").view()).equalsText(""))
+}
+
+[test void effects(heap_alloc)]
+test_numbers_and_flags() {
+  check(page_size() == 100)
+  check(job_kind(11))
+  check(job_kind(40))
+  check(!job_kind(10))
+  check(part_number(stringFrom("12| 34 |x").view(), 0) == 12)
+  check(part_number(stringFrom("12| 34 |x").view(), 1) == 34)
+  check(part_number(stringFrom("12| 34 |x").view(), 2) == 0)
+  check(tab_number(stringFrom("7\t 99").view(), 1) == 99)
+  check(flag_number(true) == 1)
+  check(flag_number(false) == 0)
+}

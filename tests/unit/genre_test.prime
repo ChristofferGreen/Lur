@@ -1,0 +1,83 @@
+// Unit tests for src/genre.prime.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/test/*
+import<"../../src/genre.prime">
+
+[test void effects(heap_alloc)]
+test_genre_is_number() {
+  check(genre_is_number(stringFrom("0").view()))
+  check(genre_is_number(stringFrom("17").view()))
+  check(genre_is_number(stringFrom("147").view()))
+  check(genre_is_number(stringFrom("999").view()))
+  check(!genre_is_number(stringFrom("").view()))
+  check(!genre_is_number(stringFrom("1234").view()))
+  check(!genre_is_number(stringFrom("1a").view()))
+  check(!genre_is_number(stringFrom("(17)").view()))
+  check(!genre_is_number(stringFrom("Rock").view()))
+  check(!genre_is_number(stringFrom("-1").view()))
+}
+
+[test void effects(heap_alloc)]
+test_genre_numbered() {
+  check(genre_numbered(stringFrom("0").view()).equalsText("Blues"))
+  check(genre_numbered(stringFrom("17").view()).equalsText("Rock"))
+  check(genre_numbered(stringFrom("147").view()).equalsText("Synthpop"))
+  check(genre_numbered(stringFrom("148").view()).equalsText(""))
+  check(genre_numbered(stringFrom("255").view()).equalsText(""))
+  check(genre_numbered(stringFrom("abc").view()).equalsText(""))
+  check(genre_numbered(stringFrom("").view()).equalsText(""))
+  check(genre_numbered(stringFrom("1000").view()).equalsText(""))
+}
+
+[test void effects(heap_alloc)]
+test_genre_one() {
+  check(genre_one(stringFrom("(17)").view()).equalsText("Rock"))
+  check(genre_one(stringFrom("(17)Rock").view()).equalsText("Rock"))
+  check(genre_one(stringFrom("(17)Alternative Rock").view()).equalsText("Alternative Rock"))
+  check(genre_one(stringFrom("(17)  Indie  ").view()).equalsText("Indie"))
+  check(genre_one(stringFrom("17").view()).equalsText("Rock"))
+  check(genre_one(stringFrom("(255)").view()).equalsText(""))
+  check(genre_one(stringFrom("255").view()).equalsText(""))
+  check(genre_one(stringFrom("  Jazz  ").view()).equalsText("Jazz"))
+  check(genre_one(stringFrom("   ").view()).equalsText(""))
+  check(genre_one(stringFrom("(0)").view()).equalsText("Blues"))
+}
+
+[test void effects(heap_alloc)]
+test_genre_added() {
+  [String] empty{String{}}
+  [String] rock{stringFrom("Rock")}
+  [String] jazz{stringFrom("Jazz")}
+  [String] pop{stringFrom("Pop")}
+  [String] soul{stringFrom("Soul")}
+
+  // Empty additions and initial empty list.
+  check(genre_added(empty, empty).equalsText(""))
+  check(genre_added(empty, rock).equalsText("Rock"))
+  check(genre_added(rock, empty).equalsText("Rock"))
+
+  // Deduplication.
+  [String] rj{genre_added(rock, jazz)}
+  check(rj.equalsText("Rock · Jazz"))
+  check(genre_added(rj, rock).equalsText("Rock · Jazz"))
+  check(genre_added(rj, jazz).equalsText("Rock · Jazz"))
+
+  // Three-genre cap.
+  [String] rjp{genre_added(rj, pop)}
+  check(rjp.equalsText("Rock · Jazz · Pop"))
+  check(genre_added(rjp, soul).equalsText("Rock · Jazz · Pop"))
+  check(genre_added(rjp, rock).equalsText("Rock · Jazz · Pop"))
+}
+
+[test void effects(heap_alloc)]
+test_genre_list() {
+  check(genre_list(stringFrom("").view()).equalsText(""))
+  check(genre_list(stringFrom("Rock").view()).equalsText("Rock"))
+  check(genre_list(stringFrom("Rock;Jazz").view()).equalsText("Rock · Jazz"))
+  check(genre_list(stringFrom("(17); (8); Rock; Pop; Soul").view()).equalsText("Rock · Jazz · Pop"))
+  check(genre_list(stringFrom("(255); ; Ambient; Ambient; Post-Rock").view()).equalsText("Ambient · Post-Rock"))
+  check(genre_list(stringFrom("0;147").view()).equalsText("Blues · Synthpop"))
+}
