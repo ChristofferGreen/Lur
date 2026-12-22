@@ -1,1 +1,4 @@
 out/
+.ps/
+.primec_test_scratch/
+**/__pycache__/
