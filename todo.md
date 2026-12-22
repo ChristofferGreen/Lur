@@ -25,13 +25,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
   - Automated assertions verify rendered SVG contents (not just PNG generation).
   - Breaking a single view's coordinates does not cascade-fail unrelated scenarios.
 
-### T6 — Add automated HTTP integration tests against `tools/serve_demo_servers.py`
-- **Scope:** Create `tests/integration/test_servers.py` (or equivalent harness) launching `tools/serve_demo_servers.py` on an ephemeral port and verifying Plex/Jellyfin pagination, `/:/timeline` play reporting, and `/plex-demo/away` → `/plex-demo/back` error/retry behavior.
-- **Acceptance criteria:**
-  - Tests start and cleanly shut down the demo HTTP server automatically.
-  - Covers happy-path pagination, play reporting, and refused-request handling.
-  - Passes deterministically without requiring external accounts or internet access.
-
 ### T7 — Add `tools/check.sh` verification entry point and GitHub Actions CI
 - **Scope:** Add `tools/check.sh` that runs: (1) `primec --test` across `tests/unit/`, (2) `primec --lint=raise`, (3) headless scenario tests, and (4) `appkit` build (when on macOS). Add `.github/workflows/ci.yml` invoking the check suite.
 - **Acceptance criteria:**
