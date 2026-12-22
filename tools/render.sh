@@ -41,7 +41,7 @@ SCRIPT="$SCRIPT;quit"
 mkdir -p out/renders
 # The music folder is named from here (the script runs in $ROOT), so the Sources window shows no path of this machine.
 PS_UI_HTTP_FIXTURES="$ROOT/out/fixtures" PS_UI_DATA_DIR="$ROOT/out/render-data" PS_UI_MUSIC_DIR="test/library" PS_UI_CANVAS_SNAPSHOTS="$ROOT/out/renders" \
-  PS_UI_CANVAS_SCRIPT="$SCRIPT" ./out/lur
+  PS_UI_CANVAS_SCRIPT="$SCRIPT" ./out/headless/lur
 for svg in out/renders/*.svg; do
   rsvg-convert --zoom 2 -o "${svg%.svg}.png" "$svg"
 done

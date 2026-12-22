@@ -69,6 +69,9 @@ external/PrimeStruct/build-release/primec build .
 tools/bundle.sh && open out/Lur.app
 ```
 
+The macOS build writes `out/appkit/lur` and the headless build writes `out/headless/lur`, so both binaries can sit
+side by side without overwriting each other.
+
 `tools/install.sh` does all of it in one step and installs the app: it builds what changed of PrimeStruct and of Lur,
 makes `out/Lur.app`, and puts a copy in `~/Applications` (or the folder given) in place of the one that was there. It
 is what to run when a feature is finished, so that the installed Lur is the current one:

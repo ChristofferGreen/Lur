@@ -12,7 +12,7 @@ DEST=${1:-$HOME/Applications}
 cd "$ROOT"
 [ -f "$BUILD/build.ninja" ] || cmake -S "$PRIMESTRUCT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" --target primec primec_ui_appkit_lib primec_ui_highlight_lib
-# The macOS backend, said in full: tools/render.sh leaves a headless out/lur behind.
+# Build the macOS backend explicitly to out/appkit/lur (separate from headless out/headless/lur).
 "$BUILD/primec" build . --option backend=appkit --option primestruct="$PRIMESTRUCT" --option build_dir="$BUILD"
 tools/bundle.sh > /dev/null
 

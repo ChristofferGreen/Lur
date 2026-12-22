@@ -6,7 +6,7 @@
 //   external/PrimeStruct/build-release/primec build . --option backend=headless
 //
 // The backend libraries come from a CMake build of the PrimeStruct submodule (see README.md); `build_dir` names that
-// build directory relative to this folder. The executable is `out/lur`.
+// build directory relative to this folder. The executable is `out/appkit/lur` or `out/headless/lur`.
 import /std/build/*
 
 [String effects(heap_alloc)]
@@ -38,6 +38,7 @@ build([Build mut] b) {
     cc.linkArg(includeArg.view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_headless_lib.a").view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
+    b.executable("headless/lur", cc, "src/main.prime")
   }
   if(!headless) {
     cc.linkArg(library_path(buildDir, "libprimec_ui_appkit_lib.a").view())
@@ -62,7 +63,7 @@ build([Build mut] b) {
     cc.linkArg("Accelerate")
     cc.linkArg("-framework")
     cc.linkArg("QuartzCore")
+    b.executable("appkit/lur", cc, "src/main.prime")
   }
-  b.executable("lur", cc, "src/main.prime")
   return(b.graph())
 }
