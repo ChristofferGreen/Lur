@@ -5,13 +5,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 1: Repository Hygiene & Build Isolation
 
-### T1 — Clean up `.gitignore` and untrack build cache
-- **Scope:** Untrack `.ps/` from git (`git rm -r --cached .ps`), expand `.gitignore` to cover `.ps/`, `.primec_test_scratch/`, and `**/__pycache__/`, and remove the empty `.primec_test_scratch/` directory.
-- **Acceptance criteria:**
-  - `git ls-files .ps` returns empty.
-  - `.gitignore` contains `out/`, `.ps/`, `.primec_test_scratch/`, and `**/__pycache__/`.
-  - Building with `primec build .` leaves `git status` clean.
-
 ### T2 — Isolate `appkit` and `headless` build outputs
 - **Scope:** Update `make.prime`, `tools/render.sh`, `tools/bundle.sh`, and `tools/install.sh` so `backend=appkit` and `backend=headless` emit binaries to separate paths (e.g., `out/appkit/lur` and `out/headless/lur`) instead of clobbering `out/lur`.
 - **Acceptance criteria:**
