@@ -9,7 +9,7 @@ which is the stand-in's own rule and not a real server's, and /library/metadata/
 of Jellyfin) is answered with one of the audio files under AUDIO_DIR, byte ranges included, since the fixtures hold
 no sound.
 
-    python3 tools/make_demo_servers.py out/fixtures test/library
+    python3 tools/make_demo_servers.py out/fixtures fixtures/library
     python3 tools/serve_demo_servers.py out/fixtures AUDIO_DIR [PORT]
 
 Then, in Lur's settings: Plex server http://127.0.0.1:PORT with any token, Jellyfin server http://127.0.0.1:PORT with

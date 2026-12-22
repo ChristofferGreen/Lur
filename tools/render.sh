@@ -11,10 +11,10 @@ CXX_FLAG=${LUR_CXX_FLAG:-}
 cd "$ROOT"
 "$BUILD/primec" build . --option backend=headless --option primestruct="$PRIMESTRUCT" --option build_dir="$BUILD" \
   --option cxx_flag="$CXX_FLAG"
-[ -d test/library ] || python3 tools/make_demo_library.py test/library
+[ -d fixtures/library ] || python3 tools/make_demo_library.py fixtures/library
 rm -rf out/render-data out/renders
-python3 tools/make_demo_state.py out/render-data test/library
-python3 tools/make_demo_servers.py out/fixtures test/library
+python3 tools/make_demo_state.py out/render-data fixtures/library
+python3 tools/make_demo_servers.py out/fixtures fixtures/library
 
 # Rows of the playlist start at y 428 and are 36 points high; the art is at (12, 38), 160 square.
 PLAY_THIRD="down:300:518:1;up:300:518:1;down:300:518:2;up:300:518:2"
@@ -40,7 +40,7 @@ SCRIPT="$SCRIPT;quit"
 
 mkdir -p out/renders
 # The music folder is named from here (the script runs in $ROOT), so the Sources window shows no path of this machine.
-PS_UI_HTTP_FIXTURES="$ROOT/out/fixtures" PS_UI_DATA_DIR="$ROOT/out/render-data" PS_UI_MUSIC_DIR="test/library" PS_UI_CANVAS_SNAPSHOTS="$ROOT/out/renders" \
+PS_UI_HTTP_FIXTURES="$ROOT/out/fixtures" PS_UI_DATA_DIR="$ROOT/out/render-data" PS_UI_MUSIC_DIR="fixtures/library" PS_UI_CANVAS_SNAPSHOTS="$ROOT/out/renders" \
   PS_UI_CANVAS_SCRIPT="$SCRIPT" ./out/headless/lur
 for svg in out/renders/*.svg; do
   rsvg-convert --zoom 2 -o "${svg%.svg}.png" "$svg"

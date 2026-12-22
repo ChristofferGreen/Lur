@@ -4,7 +4,7 @@
 `cover.png.accent` with the album's accent colour. The headless backend of PrimeStruct reads the sidecars instead of
 decoding audio (docs/architecture/NativeUiPlan.md section 20).
 
-    python3 tools/make_demo_library.py test/library
+    python3 tools/make_demo_library.py fixtures/library
 """
 
 import math
@@ -217,7 +217,7 @@ def safe(name):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "test/library"
+    root = sys.argv[1] if len(sys.argv) > 1 else "fixtures/library"
     for index, (title, artist, year, genre, fmt, rate, kbps, accent, tracks) in enumerate(ALBUMS):
         folder = os.path.join(root, safe(artist), safe(title))
         os.makedirs(folder, exist_ok=True)

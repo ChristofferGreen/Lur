@@ -150,7 +150,7 @@ Plays reach Last.fm through a Plex server instead:
 ## Looking at it without a Mac
 
 PrimeStruct's headless backend draws every frame as SVG. `tools/render.sh` builds Lur against it and plays a scripted
-session over the demo library in `test/library` (made by `tools/make_demo_library.py`: the twelve invented albums of
+session over the demo library in `fixtures/library` (made by `tools/make_demo_library.py`: the twelve invented albums of
 the design, as tag sidecars and covers), writing PNGs to `out/renders`:
 
 ```sh
@@ -163,7 +163,7 @@ To try the Plex and Jellyfin sources on a Mac without a server, `tools/serve_dem
 real HTTP from the same fixtures and streams audio files you give it:
 
 ```sh
-python3 tools/make_demo_servers.py out/fixtures test/library
+python3 tools/make_demo_servers.py out/fixtures fixtures/library
 python3 tools/serve_demo_servers.py out/fixtures ~/Music/some-album 18400
 ```
 
