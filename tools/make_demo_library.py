@@ -11,7 +11,6 @@ import math
 import os
 import sys
 
-import cairocffi as cairo
 
 ALBUMS = [
     ("Low Orbit Lullabies", "Mira Sundqvist", 2024, "Ambient Pop", "FLAC", 44100, 1024, "ff8a3d",
@@ -79,6 +78,7 @@ def rect(ctx, x, y, w, h, hex_color):
 
 
 def vertical(ctx, stops):
+    import cairocffi as cairo
     gradient = cairo.LinearGradient(0, 0, 0, SIZE)
     for at, color in stops:
         gradient.add_color_stop_rgb(at, *rgb(color))
@@ -132,6 +132,7 @@ def art_neon(ctx):
         ctx.arc(cx, cy, SIZE, start, start + 2 * math.pi / steps + 0.01)
         ctx.close_path()
         ctx.fill()
+    import cairocffi as cairo
     shade = cairo.RadialGradient(cx, cy, 0.3 * 0.7 * SIZE, cx, cy, 0.7 * 0.75 * SIZE)
     shade.add_color_stop_rgba(0, 10 / 255, 4 / 255, 20 / 255, 0)
     shade.add_color_stop_rgba(1, 10 / 255, 4 / 255, 20 / 255, 0.85)
@@ -217,6 +218,7 @@ def safe(name):
 
 
 def main():
+    import cairocffi as cairo
     root = sys.argv[1] if len(sys.argv) > 1 else "fixtures/library"
     for index, (title, artist, year, genre, fmt, rate, kbps, accent, tracks) in enumerate(ALBUMS):
         folder = os.path.join(root, safe(artist), safe(title))
