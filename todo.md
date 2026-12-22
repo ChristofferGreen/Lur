@@ -18,13 +18,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
   - All unit test files pass via `external/PrimeStruct/build-release/primec --test <file>`.
   - No macOS UI or network access is required to run them.
 
-### T5 — Upgrade headless visual runner into an automated scenario & SVG-assertion suite
-- **Scope:** Create `tests/headless/` that splits the monolithic 14-step script in `tools/render.sh` into independent, focused scenarios (e.g., playback, visualisers, seek looks, picker/menu, sources panel, settings & Plex server picker). Add deterministic SVG assertions (expected text labels, badges, counts) and optional golden SVG comparison. Keep `tools/render.sh` working (delegating to or complementing the suite).
-- **Acceptance criteria:**
-  - Each scenario runs independently against the headless binary and exits non-zero on failure.
-  - Automated assertions verify rendered SVG contents (not just PNG generation).
-  - Breaking a single view's coordinates does not cascade-fail unrelated scenarios.
-
 ### T7 — Add `tools/check.sh` verification entry point and GitHub Actions CI
 - **Scope:** Add `tools/check.sh` that runs: (1) `primec --test` across `tests/unit/`, (2) `primec --lint=raise`, (3) headless scenario tests, and (4) `appkit` build (when on macOS). Add `.github/workflows/ci.yml` invoking the check suite.
 - **Acceptance criteria:**
