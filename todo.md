@@ -5,13 +5,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 1: Repository Hygiene & Build Isolation
 
-### T2 — Isolate `appkit` and `headless` build outputs
-- **Scope:** Update `make.prime`, `tools/render.sh`, `tools/bundle.sh`, and `tools/install.sh` so `backend=appkit` and `backend=headless` emit binaries to separate paths (e.g., `out/appkit/lur` and `out/headless/lur`) instead of clobbering `out/lur`.
-- **Acceptance criteria:**
-  - Running `tools/render.sh` followed by `tools/bundle.sh` (or vice versa) does not overwrite the other backend's binary.
-  - `tools/install.sh` installs the `appkit` binary into `~/Applications/Lur.app`.
-  - README build commands match the updated output paths.
-
 ### T3 — Move demo fixtures from `test/library/` to `fixtures/library/`
 - **Scope:** Move `test/library/` to `fixtures/library/` so `tests/` is reserved exclusively for automated tests. Update references in `tools/render.sh`, `tools/make_demo_library.py`, `tools/make_demo_servers.py`, `tools/make_demo_state.py`, and `README.md`.
 - **Acceptance criteria:**
