@@ -38,6 +38,7 @@ build([Build mut] b) {
   [bool] headless{backend.equalsText("headless")}
   if(headless) {
     cc.linkArg("native/lur_http_fixtures.c")
+    cc.linkArg("native/lur_keychain_stub.c")
     cc.linkArg(library_path(buildDir, "libprimec_ui_headless_lib.a").view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
     b.executable("headless/lur", cc, "src/main.prime")
@@ -45,6 +46,11 @@ build([Build mut] b) {
   if(!headless) {
     cc.linkArg("native/lur_http_curl.c")
     cc.linkArg("-lcurl")
+    cc.linkArg("native/lur_keychain_macos.c")
+    cc.linkArg("-framework")
+    cc.linkArg("Security")
+    cc.linkArg("-framework")
+    cc.linkArg("CoreFoundation")
     cc.linkArg(library_path(buildDir, "libprimec_ui_appkit_lib.a").view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
     cc.linkArg("-framework")

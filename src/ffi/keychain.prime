@@ -1,0 +1,83 @@
+// Checked C-ABI bindings for Lur's credential keychain (native/lur_keychain.h).
+// Linked against native/lur_keychain_macos.c (appkit) or native/lur_keychain_stub.c (headless).
+
+import /std/ffi/*
+import /std/text/*
+import /std/text/view/*
+
+[namespace extern(abi="c", header="lur_keychain.h")]
+lur_keychain_abi {
+  [extern(symbol="lur_keychain_get") thread_safe trusted effects(ffi) return<u64>]
+  get([c_str] service, [c_str] account) {}
+
+  [extern(symbol="lur_keychain_value") thread_safe trusted effects(ffi) return<RawPointer<c_void>>]
+  value([u64] handle) {}
+
+  [extern(symbol="lur_keychain_free") thread_safe trusted effects(ffi) return<void>]
+  free_handle([u64] handle) {}
+
+  [extern(symbol="lur_keychain_set") thread_safe trusted effects(ffi) return<i32>]
+  set([c_str] service, [c_str] account, [c_str] secret) {}
+
+  [extern(symbol="lur_keychain_delete") thread_safe trusted effects(ffi) return<i32>]
+  del([c_str] service, [c_str] account) {}
+
+  [extern(symbol="lur_keychain_is_stub") thread_safe trusted effects(ffi) return<i32>]
+  is_stub() {}
+}
+
+// RAII handle for a secret returned by lur_keychain_get.
+// Automatically calls lur_keychain_free on destruction or reset when handle != 0.
+[public struct]
+ManagedKeychainSecret() {
+  [public u64 mut] handle{0}
+
+  [public unsafe String effects(ffi, heap_alloc)]
+  value() {
+    if(this.handle == 0u64) {
+      return(String{})
+    }
+    return(takeCStr(/lur_keychain_abi/value(this.handle)))
+  }
+
+  [public mut effects(ffi)]
+  reset() {
+    if(this.handle != 0u64) {
+      /lur_keychain_abi/free_handle(this.handle)
+      this.handle = 0u64
+    }
+  }
+
+  [public mut effects(ffi)]
+  Destroy() {
+    this.reset()
+  }
+}
+
+// Reads a secret from the keychain, returning an empty String if missing or on error.
+[public unsafe String effects(ffi, heap_alloc)]
+keychain_get([String] service, [String] account) {
+  [ManagedKeychainSecret mut] secret{ManagedKeychainSecret{[handle] /lur_keychain_abi/get(service.view(), account.view())}}
+  if(secret.handle == 0u64) {
+    return(String{})
+  }
+  return(secret.value())
+}
+
+// Stores or updates a secret in the keychain (an empty secret deletes the entry).
+[public unsafe bool effects(ffi)]
+keychain_set([String] service, [String] account, [String] secret) {
+  return(/lur_keychain_abi/set(service.view(), account.view(), secret.view()) != 0i32)
+}
+
+// Deletes a secret from the keychain (returns true on success or if not found).
+[public unsafe bool effects(ffi)]
+keychain_delete([String] service, [String] account) {
+  return(/lur_keychain_abi/del(service.view(), account.view()) != 0i32)
+}
+
+// Returns true when linked against the headless in-memory stub.
+[public unsafe bool effects(ffi)]
+keychain_is_stub() {
+  return(/lur_keychain_abi/is_stub() != 0i32)
+}

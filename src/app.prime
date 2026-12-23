@@ -745,7 +745,7 @@ Lur() {
   }
 
   // Moves the animations on by the time since the last tick; stops the timer when nothing moves.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   tick() {
     [f64] now{clock_ms()}
     [mut] step{(now - this.lastTick) / 1000.0f64}
@@ -1516,7 +1516,7 @@ Lur() {
     return(this.enqueueHttp(stringFrom("GET"), url, headers, String{}, destPath, true))
   }
 
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   drainHttpResults() {
     [bool mut] more{true}
     while(more) {
@@ -1755,7 +1755,7 @@ Lur() {
   }
 
   // An HTTP request ended: which one it was says what the body holds.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   httpDone([u64] request, [i32] status, [String] body) {
     [f64] began{clock_ms()}
     this.httpAnswer(request, status, body)
@@ -1772,7 +1772,7 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   httpAnswer([u64] request, [i32] status, [String] body) {
     [mut] at{-1}
     for([i32 mut] i{0}; i < this.requests.count(); ++i) {
@@ -2689,7 +2689,44 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc)]
+  [String effects(heap_alloc, ffi)]
+  loadCredential([string] account, [String copy] legacyPref) {
+    [String] service{stringFrom("com.christoffergreen.lur")}
+    [String] accountStr{stringFrom(account)}
+    [String] stored{keychain_get(service, accountStr)}
+    if(stored.count() > 0) {
+      return(stored)
+    }
+    if(legacyPref.count() > 0 && !keychain_is_stub()) {
+      if(keychain_set(service, accountStr, legacyPref)) {
+        ps_ui_pref_list_clear(account)
+      }
+    }
+    return(legacyPref)
+  }
+
+  [String effects(heap_alloc, ffi)]
+  persistCredential([string] account, [String copy] secret) {
+    [String] service{stringFrom("com.christoffergreen.lur")}
+    [String] accountStr{stringFrom(account)}
+    if(secret.count() == 0) {
+      keychain_delete(service, accountStr)
+      return(String{})
+    }
+    if(!keychain_is_stub() && keychain_set(service, accountStr, secret)) {
+      return(String{})
+    }
+    return(secret)
+  }
+
+  [effects(heap_alloc, ffi)]
+  saveTextPrefs() {
+    [String] plexPref{this.persistCredential("plexToken", this.plexToken)}
+    [String] jellyfinPref{this.persistCredential("jellyfinKey", this.jellyfinKey)}
+    save_text_prefs(this.musicFolder, this.plexUrl, plexPref, this.jellyfinUrl, jellyfinPref)
+  }
+
+  [mut effects(heap_alloc, ffi)]
   loadPreferences() {
     this.volume = convert<f64>(ps_ui_pref_get_int("volume", 72)) / 100.0f64
     this.pq.shuffle = ps_ui_pref_get_bool("shuffle", false)
@@ -2711,9 +2748,9 @@ Lur() {
     }
     this.musicFolder = text_pref_musicFolder()
     this.plexUrl = text_pref_plexUrl()
-    this.plexToken = text_pref_plexToken()
+    this.plexToken = this.loadCredential("plexToken", text_pref_plexToken())
     this.jellyfinUrl = text_pref_jellyfinUrl()
-    this.jellyfinKey = text_pref_jellyfinKey()
+    this.jellyfinKey = this.loadCredential("jellyfinKey", text_pref_jellyfinKey())
     this.plexAuth.loadClient()
     this.tracing = ps_ui_pref_get_bool("trace", false)
     this.traceStart = clock_ms()
@@ -2721,7 +2758,7 @@ Lur() {
 
   // --- The loop -----------------------------------------------------------------------------------------------
 
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   start([u64] window) {
     this.window = window
     this.paint = Painter{[canvas] canvas_in(window, true)}
@@ -2770,7 +2807,7 @@ Lur() {
   }
 
   // One event; returns false when the app should end.
-  [bool mut effects(heap_alloc, channel)]
+  [bool mut effects(heap_alloc, channel, ffi)]
   handle([UiEvent] event) {
     [UiEventKind] kind{event.kind}
     // The pointer and the keys go to the window they happened in.
@@ -3283,19 +3320,19 @@ Lur() {
   }
 
   // Uses the folder that is typed: remembers it and reads it.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   applyFolder() {
     [String] typed{this.settings.draftFolder.view().trim().toOwned()}
     this.musicFolder = typed
     this.settings.draftFolder = typed
     ps_ui_text_field_set_text(this.settings.musicField, typed)
-    save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
+    this.saveTextPrefs()
     this.setSourceOn(0, true)
   }
 
   // Connects server source `s` with what is typed: the address in full and the secret alone become its settings
   // (the fields show them so), the source goes on, and its card follows the answer.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   settingsConnect([i32] s) {
     [String] address{this.settings.typedAddress(s)}
     [String] secret{this.settings.typedSecret(s)}
@@ -3332,12 +3369,12 @@ Lur() {
       ps_ui_text_field_set_text(this.settings.jellyfinKeyField, secret)
       ps_ui_text_field_set_text(this.settings.jellyfinKeyShown, secret)
     }
-    save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
+    this.saveTextPrefs()
     this.setSourceOn(s, true)
   }
 
   // Forgets the address and the secret of server source `s` and turns it off.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   forgetSource([i32] s) {
     if(s == 1) {
       if(this.plexAuth.isActive()) {
@@ -3363,7 +3400,7 @@ Lur() {
       ps_ui_text_field_set_text(this.settings.jellyfinKeyField, String{})
       ps_ui_text_field_set_text(this.settings.jellyfinKeyShown, String{})
     }
-    save_text_prefs(this.musicFolder, this.plexUrl, this.plexToken, this.jellyfinUrl, this.jellyfinKey)
+    this.saveTextPrefs()
     this.setSourceOn(s, false)
     this.sources[s].server = stringFrom("No server")
     this.sources[s].problem = String{}
@@ -3396,7 +3433,7 @@ Lur() {
   }
 
   // A press that is let go on the spot it began on does what the spot is for.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   settingsUp([f64] x, [f64] y) {
     [Hit] hit{this.settings.pointerUp(x, y)}
     [HitKind] pressed{hit.kind}
@@ -3478,7 +3515,7 @@ Lur() {
   }
 
   // What a text field reports: its text as it is typed (20), Return (21), and the keyboard coming and going (43).
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   settingsEvent([UiEvent] event) {
     [i32] slot{this.settings.slotOf(event.widget)}
     if(!this.settings.isOpen() || slot < 0) {
@@ -3588,7 +3625,7 @@ Lur() {
   }
 
   // The user's choice among the account's servers (or the only one): finds an address of it that answers.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   plexChoose([i32] index) {
     [bool] wasListed{this.plexAuth.phase == PlexSignPhase.choosingServer}
     if(!this.plexAuth.prepareProbe(index)) {
@@ -3615,7 +3652,7 @@ Lur() {
 
   // Decides among the addresses of the chosen server once enough is known: the best one that answered when every
   // better one has failed (or, with `hurry`, the best that answered so far); with none left, says so.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   plexProbeSettle([bool] hurry) {
     if(this.plexAuth.phase != PlexSignPhase.probingServer) {
       return()
@@ -3654,7 +3691,7 @@ Lur() {
 
   // An answer on the way through a sign-in: the code, whether the user is through, the account's servers,
   // and an address of a server.
-  [mut effects(heap_alloc, channel)]
+  [mut effects(heap_alloc, channel, ffi)]
   plexSignAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [String] run{stringFromI32(this.plexAuth.run)}
     if(kind == RequestKind.plexSignProbe) {
