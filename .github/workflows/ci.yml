@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Get PrimeStruct submodule SHA
+        id: primestruct
+        run: echo "sha=$(git rev-parse HEAD:external/PrimeStruct)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache PrimeStruct build
+        uses: actions/cache@v4
+        with:
+          path: external/PrimeStruct/build-release
+          key: ${{ runner.os }}-primestruct-${{ steps.primestruct.outputs.sha }}-${{ hashFiles('.github/workflows/ci.yml') }}
+
+      - name: Install Ninja (if needed)
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Configure and build PrimeStruct
+        run: |
+          if [ ! -f external/PrimeStruct/build-release/build.ninja ]; then
+            cmake -S external/PrimeStruct -B external/PrimeStruct/build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+          fi
+          cmake --build external/PrimeStruct/build-release \
+            --target primec primec_ui_appkit_lib primec_ui_headless_lib primec_ui_highlight_lib
+
+      - name: Run checks
+        run: ./tools/check.sh

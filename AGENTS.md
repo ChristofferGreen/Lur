@@ -31,6 +31,11 @@
   ```sh
   external/PrimeStruct/build-release/primec --test <test_file.prime>
   ```
+- **Run full verification suite:**
+  ```sh
+  tools/check.sh
+  ```
+  Runs unit tests (`primec --test`), integration tests, headless scenario assertions, and (on macOS) the `appkit` build. Supports `PRIMESTRUCT`, `PRIMESTRUCT_BUILD`, and `--with-lint` (`primec --lint=raise` is skipped by default because it currently hangs/times out in this PrimeStruct build).
 - **Bundle macOS app:**
   ```sh
   tools/bundle.sh
