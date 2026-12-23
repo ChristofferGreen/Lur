@@ -1,0 +1,311 @@
+// Signing in to Plex in the browser and probing the account's servers.
+//
+// Lur asks plex.tv for a sign-in code and opens Plex's own sign-in page with it in the browser; the password is
+// typed there and never comes near Lur. plex.tv then answers the code with the account's token, lists the
+// account's servers, and each server names the addresses it may be reached at. Lur keeps the server's address and
+// its token, as if they had been typed.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/json/*
+
+// How far a Plex browser sign-in is.
+[enum]
+PlexSignPhase {
+  idle
+  requestingPin
+  waitingBrowser
+  fetchingServers
+  choosingServer
+  probingServer
+}
+
+// One Plex Media Server returned by plex.tv: its name, a note (whose it is / offline), its token, and its
+// candidate addresses, best first, with a space after each.
+[struct]
+PlexServerCandidate() {
+  [String mut] name{String{}}
+  [String mut] note{String{}}
+  [String mut] token{String{}}
+  [String mut] links{String{}}
+}
+
+// One candidate address being probed for the chosen server.
+// `state`: 0 waiting, 1 answered, 2 failed.
+[struct]
+PlexProbeEntry() {
+  [String mut] link{String{}}
+  [i32 mut] state{0}
+}
+
+// State for signing in to Plex and probing candidate server addresses.
+// Every attempt has a number, `run`, and an answer to an attempt that was given up is ignored.
+// `client` is what Lur is called to Plex.
+[struct]
+PlexAuthState() {
+  [PlexSignPhase mut] phase{PlexSignPhase.idle}
+  [i32 mut] run{0}
+  [String mut] client{String{}}
+  [String mut] pinId{String{}}
+  [String mut] pinCode{String{}}
+  [f64 mut] pinUntil{0.0f64}
+  [f64 mut] pollAt{0.0f64}
+  [bool mut] polling{false}
+  [String mut] accountToken{String{}}
+  [vector<PlexServerCandidate> mut] servers{vector<PlexServerCandidate>()}
+  [i32 mut] pick{0}
+  [vector<PlexProbeEntry> mut] probes{vector<PlexProbeEntry>()}
+  [f64 mut] probeSince{0.0f64}
+  [f64 mut] listScroll{0.0f64}
+  [String mut] problem{String{}}
+  [String mut] hint{String{}}
+
+  [bool effects(none)]
+  isActive() {
+    return(this.phase != PlexSignPhase.idle)
+  }
+
+  [bool effects(none)]
+  isBusy() {
+    return(this.phase != PlexSignPhase.idle && this.phase != PlexSignPhase.choosingServer)
+  }
+
+  // Loads the persisted Plex client identifier, creating and saving a new UUID if missing.
+  [mut effects(heap_alloc)]
+  loadClient() {
+    this.client = text_pref_plexClient()
+    if(this.client.count() == 0) {
+      this.client = new_uuid()
+      ps_ui_pref_list_clear("plexClient")
+      ps_ui_pref_list_add("plexClient", this.client)
+    }
+  }
+
+  // What Lur says of itself to plex.tv and to a server.
+  [String effects(heap_alloc)]
+  tvHeaders() {
+    [mut] headers{stringFrom("Accept: application/json\nX-Plex-Product: Lur\nX-Plex-Client-Identifier: ")}
+    headers = headers + own(this.client)
+    return(headers)
+  }
+
+  [mut effects(none)]
+  clearProblem() {
+    this.problem = String{}
+    this.hint = String{}
+  }
+
+  // Prepares state for a new sign-in attempt.
+  [mut effects(none)]
+  beginSignIn() {
+    this.run = this.run + 1
+    this.problem = String{}
+    this.hint = String{}
+    this.accountToken = String{}
+    this.polling = false
+    this.phase = PlexSignPhase.requestingPin
+  }
+
+  // Resets the sign-in state; any in-flight responses for the previous `run` will be ignored.
+  [mut effects(none)]
+  cancel() {
+    this.run = this.run + 1
+    this.polling = false
+    this.accountToken = String{}
+    this.phase = PlexSignPhase.idle
+  }
+
+  [mut effects(none)]
+  fail([String copy] problem, [String copy] hint) {
+    this.cancel()
+    this.problem = problem
+    this.hint = hint
+  }
+
+  // Selects a server candidate and splits its addresses into probe entries.
+  // Returns true if the index is valid and probing state was prepared.
+  [mut effects(heap_alloc)]
+  prepareProbe([i32] index) {
+    if(index < 0 || index >= this.servers.count()) {
+      return(false)
+    }
+    this.pick = index
+    this.probes = plex_split_links(this.servers[index].links.view())
+    this.probeSince = 0.0f64
+    this.problem = String{}
+    this.hint = String{}
+    this.phase = PlexSignPhase.probingServer
+    return(true)
+  }
+
+  // Records a probe response for the given `runId` and probe index `which`.
+  // Returns true if the response belonged to the active probe run and should be settled.
+  [mut effects(none)]
+  recordProbe([i32] runId, [i32] which, [bool] ok, [f64] now) {
+    if(runId != this.run || this.phase != PlexSignPhase.probingServer || which < 0 || which >= this.probes.count()) {
+      return(false)
+    }
+    if(ok) {
+      this.probes[which].state = 1
+      if(this.probeSince == 0.0f64) {
+        this.probeSince = now
+      }
+    } else {
+      this.probes[which].state = 2
+    }
+    return(true)
+  }
+
+  // Decides among the addresses of the chosen server once enough is known:
+  // returns the index of the best address that answered (>= 0),
+  // -1 if still waiting for a response or a better address,
+  // or -2 if every address failed.
+  [i32 effects(none)]
+  pickProbeWinner([bool] hurry) {
+    [mut] waiting{false}
+    for([i32 mut] i{0}; i < this.probes.count(); ++i) {
+      [i32] state{this.probes[i].state}
+      if(state == 1 && (!waiting || hurry)) {
+        return(i)
+      }
+      if(state == 0) {
+        waiting = true
+      }
+    }
+    if(waiting) {
+      return(-1)
+    }
+    return(-2)
+  }
+}
+
+// plex.tv. A test names a stand-in on this machine by its port (the preference plexTvLocalPort).
+[String effects(heap_alloc)]
+plex_tv_url() {
+  [i32] port{ps_ui_pref_get_int("plexTvLocalPort", 0)}
+  if(port > 0) {
+    return(stringFrom("http://127.0.0.1:") + stringFromI32(port))
+  }
+  return(stringFrom("https://plex.tv"))
+}
+
+[String effects(heap_alloc)]
+plex_auth_page_url() {
+  [i32] port{ps_ui_pref_get_int("plexTvLocalPort", 0)}
+  if(port > 0) {
+    return(stringFrom("http://127.0.0.1:") + stringFromI32(port) + stringFrom("/auth"))
+  }
+  return(stringFrom("https://app.plex.tv/auth"))
+}
+
+// Builds the Plex browser sign-in page URL for the given client identifier and PIN code.
+[String effects(heap_alloc)]
+plex_auth_url([StringView] clientId, [StringView] pinCode) {
+  [String] client{url_encode(clientId)}
+  [String] code{url_encode(pinCode)}
+  [mut] page{plex_auth_page_url()}
+  page.append("#?clientID=")
+  page = page + client
+  page.append("&code=")
+  page = page + code
+  page.append("&context%5Bdevice%5D%5Bproduct%5D=Lur")
+  return(page)
+}
+
+// Splits a space-terminated list of URLs into probe entries.
+[vector<PlexProbeEntry> effects(heap_alloc)]
+plex_split_links([StringView] all) {
+  [vector<PlexProbeEntry> mut] out{vector<PlexProbeEntry>()}
+  [mut] start{0}
+  for([i32 mut] i{0}; i < all.count(); ++i) {
+    if(convert<i32>(all.byteAt(i)) == 32) {
+      if(i > start) {
+        out.push(PlexProbeEntry{[link] all.slice(start, i).toOwned(), [state] 0})
+      }
+      start = i + 1
+    }
+  }
+  return(out)
+}
+
+// The addresses a server of the account may be reached at, best first, a space after each: on this network, then
+// from outside, then through Plex's relay.
+[String effects(heap_alloc)]
+plex_links_of([Document] doc, [i32] server) {
+  [mut] links{String{}}
+  [i32] connections{doc.get(server, stringFrom("connections").view())}
+  for([i32 mut] pass{0}; pass < 3; ++pass) {
+    [mut] node{doc.firstChild(connections)}
+    while(node >= 0) {
+      [bool] local{doc.boolValue(doc.get(node, stringFrom("local").view()))}
+      [bool] relay{doc.boolValue(doc.get(node, stringFrom("relay").view()))}
+      [i32 mut] rank{1}
+      if(relay) {
+        rank = 2
+      } else {
+        if(local) {
+          rank = 0
+        }
+      }
+      if(rank == pass) {
+        [String] uri{trim_slash(doc.text(doc.get(node, stringFrom("uri").view())))}
+        if(uri.count() > 0) {
+          links = links + uri
+          links.append(" ")
+        }
+        // A server on this network also answers plainly, for where its secure name cannot be looked up.
+        [String] address{doc.text(doc.get(node, stringFrom("address").view())).toOwned()}
+        [String] port{doc.text(doc.get(node, stringFrom("port").view())).toOwned()}
+        [bool] secure{uri.view().startsWith(stringFrom("https://").view())}
+        [bool] plain{address.count() > 0 && port.count() > 0 && !address.view().contains(stringFrom(":").view())}
+        if(rank == 0 && secure && plain) {
+          links.append("http://")
+          links = links + address
+          links.append(":")
+          links = links + port
+          links.append(" ")
+        }
+      }
+      node = doc.nextSibling(node)
+    }
+  }
+  return(links)
+}
+
+// Parses the server candidates from a plex.tv `/api/v2/resources` JSON document.
+[vector<PlexServerCandidate> effects(heap_alloc)]
+plex_parse_servers([Document] doc, [String] accountToken) {
+  [vector<PlexServerCandidate> mut] servers{vector<PlexServerCandidate>()}
+  [mut] node{doc.firstChild(doc.root())}
+  while(node >= 0) {
+    [String] links{plex_links_of(doc, node)}
+    if(doc.text(doc.get(node, stringFrom("provides").view())).contains(stringFrom("server").view()) &&
+       links.count() > 0) {
+      [mut] token{doc.text(doc.get(node, stringFrom("accessToken").view())).toOwned()}
+      if(token.count() == 0) {
+        token = accountToken.view().toOwned()
+      }
+      [mut] note{stringFrom("Yours")}
+      [String] owner{doc.text(doc.get(node, stringFrom("sourceTitle").view())).toOwned()}
+      if(!doc.boolValue(doc.get(node, stringFrom("owned").view()))) {
+        note = stringFrom("Shared with you")
+        if(owner.count() > 0) {
+          note = stringFrom("Shared by ") + owner
+        }
+      }
+      [i32] presence{doc.get(node, stringFrom("presence").view())}
+      if(presence >= 0 && !doc.boolValue(presence)) {
+        note.append(" · offline")
+      }
+      servers.push(PlexServerCandidate{
+        [name] doc.text(doc.get(node, stringFrom("name").view())).toOwned(),
+        [note] note,
+        [token] token,
+        [links] links,
+      })
+    }
+    node = doc.nextSibling(node)
+  }
+  return(servers)
+}

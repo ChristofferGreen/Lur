@@ -16,6 +16,7 @@ import<"./text.prime">
 import<"./genre.prime">
 import<"./draw.prime">
 import<"./ui_types.prime">
+import<"./sources/plex_auth.prime">
 import<"./app.prime">
 
 // The menu bar: the application menu with Settings, Playlist and Controls menus, and the window menu. The items send

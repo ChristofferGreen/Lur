@@ -279,37 +279,8 @@ Lur() {
   [String mut] draftJellyfinKey{String{}}
   // Where each source's switch is on its way from off (0) to on (1).
   [vector<f64> mut] switchGlide{vector<f64>()}
-  // Signing in to Plex in the browser, so that nobody has to find a token. `plexSign` is how far it is: 0 not
-  // signing in, 1 asking plex.tv for a sign-in code, 2 waiting for the user in the browser (plex.tv is asked now and
-  // then whether they are through), 3 asking for the account's servers, 4 the user chooses among several, 5 finding
-  // an address of the chosen one that answers. Every attempt has a number, `plexSignRun`, and an answer to an
-  // attempt that was given up is ignored. `plexClient` is what Lur is called to Plex.
-  [i32 mut] plexSign{0}
-  [i32 mut] plexSignRun{0}
-  [String mut] plexClient{String{}}
-  [String mut] plexPinId{String{}}
-  [String mut] plexPinCode{String{}}
-  [f64 mut] plexPinUntil{0.0f64}
-  [f64 mut] plexPollAt{0.0f64}
-  [bool mut] plexPolling{false}
-  [String mut] plexAccountToken{String{}}
-  // The account's servers: the name, a note (whose it is), its token, and its addresses, best first, with a space
-  // after each. `plexPick` is the chosen one, `plexProbeLinks` its addresses and `plexProbe` the one being tried.
-  [vector<String> mut] plexServerNames{vector<String>()}
-  [vector<String> mut] plexServerNotes{vector<String>()}
-  [vector<String> mut] plexServerTokens{vector<String>()}
-  [vector<String> mut] plexServerLinks{vector<String>()}
-  [i32 mut] plexPick{0}
-  [vector<String> mut] plexProbeLinks{vector<String>()}
-  [i32 mut] plexProbe{0}
-  [f64 mut] plexListScroll{0.0f64}
-  // What went wrong with the last sign-in, and what to try.
-  [String mut] plexSignProblem{String{}}
-  [String mut] plexSignHint{String{}}
-  // The addresses of the chosen server are all asked at once: which have answered (1) or failed (2), and when the
-  // first answer came, after which a better address gets a moment more.
-  [vector<i32> mut] plexProbeState{vector<i32>()}
-  [f64 mut] plexProbeSince{0.0f64}
+  // Signing in to Plex in the browser and probing candidate server addresses.
+  [PlexAuthState mut] plexAuth{PlexAuthState{}}
 
   // Reading a server's library. It is asked for a page at a time, so that the window never waits on one long
   // answer: the questions wait in line (`jobs`, from `jobNext` on) and two are under way at a time. Every reading
@@ -994,21 +965,23 @@ Lur() {
     }
     // A sign-in to Plex shows that it is going on, and while the user is in the browser plex.tv is asked now and
     // then whether they are through.
-    if(this.plexSign != 0 && this.plexSign != 4) {
+    if(this.plexAuth.isBusy()) {
       busy = true
     }
-    if(this.plexSign == 5 && this.plexProbeSince > 0.0f64 && now - this.plexProbeSince > 700.0f64) {
+    if(this.plexAuth.phase == PlexSignPhase.probingServer && this.plexAuth.probeSince > 0.0f64 &&
+       now - this.plexAuth.probeSince > 700.0f64) {
       // An address answered a while ago: a better one has had its moment.
       this.plexProbeSettle(true)
     }
-    if(this.plexSign == 2) {
-      if(now > this.plexPinUntil) {
+    if(this.plexAuth.phase == PlexSignPhase.waitingBrowser) {
+      if(now > this.plexAuth.pinUntil) {
         this.plexSignFailed(stringFrom("That sign-in ran out of time."), stringFrom("Press Sign in to start again."))
       } else {
-        if(!this.plexPolling && now >= this.plexPollAt) {
-          this.plexPolling = true
-          this.trackRequest(http_get(this.plexTv() + stringFrom("/api/v2/pins/") + own(this.plexPinId),
-                                     this.plexTvHeaders()), RequestKind.plexSignPoll, stringFromI32(this.plexSignRun))
+        if(!this.plexAuth.polling && now >= this.plexAuth.pollAt) {
+          this.plexAuth.polling = true
+          this.trackRequest(http_get(plex_tv_url() + stringFrom("/api/v2/pins/") + own(this.plexAuth.pinId),
+                                     this.plexAuth.tvHeaders()), RequestKind.plexSignPoll,
+                            stringFromI32(this.plexAuth.run))
         }
       }
     }
@@ -4252,7 +4225,7 @@ Lur() {
 
   [String effects(heap_alloc)]
   plexHeaders() {
-    [mut] headers{this.plexTvHeaders()}
+    [mut] headers{this.plexAuth.tvHeaders()}
     headers = headers + stringFrom("\nX-Plex-Token: ") + own(this.plexToken)
     return(headers)
   }
@@ -4470,7 +4443,7 @@ Lur() {
     this.chipRow = vector<i32>()
     this.chipWidth = vector<f64>()
     [mut] rows{0}
-    if(this.plexShelves.count() >= 2 && this.plexSign == 0) {
+    if(this.plexShelves.count() >= 2 && !this.plexAuth.isActive()) {
       [f64] room{settings_well_width(1)}
       [f64 mut] x{0.0f64}
       [mut] row{0}
@@ -5701,14 +5674,9 @@ Lur() {
     this.plexToken = text_pref_plexToken()
     this.jellyfinUrl = text_pref_jellyfinUrl()
     this.jellyfinKey = text_pref_jellyfinKey()
-    this.plexClient = text_pref_plexClient()
+    this.plexAuth.loadClient()
     this.tracing = ps_ui_pref_get_bool("trace", false)
     this.traceStart = clock_ms()
-    if(this.plexClient.count() == 0) {
-      this.plexClient = new_uuid()
-      ps_ui_pref_list_clear("plexClient")
-      ps_ui_pref_list_add("plexClient", this.plexClient)
-    }
   }
 
   // --- The loop -----------------------------------------------------------------------------------------------
@@ -5840,7 +5808,7 @@ Lur() {
     if(kind == UiEventKind.keyDown) {
       if(inSettings) {
         // Escape gives up a sign-in that is going on before it closes the window.
-        if(event.key == key_escape() && this.plexSign != 0) {
+        if(event.key == key_escape() && this.plexAuth.isActive()) {
           this.plexSignCancel()
         } else {
           if(event.key == key_escape() || event.key == key_enter()) {
@@ -6127,7 +6095,7 @@ Lur() {
     // Who is playing, for the server's list of what plays now.
     [mut] headers{this.plexHeaders()}
     headers.append("\nX-Plex-Session-Identifier: ")
-    headers = headers + own(this.plexClient)
+    headers = headers + own(this.plexAuth.client)
     headers.append("\nX-Plex-Device-Name: Lur\nX-Plex-Device: Mac\nX-Plex-Platform: macOS\nX-Plex-Version: 1.0")
     // The answer to a stop is followed by a look at the track's count.
     [mut] about{String{}}
@@ -6416,7 +6384,7 @@ Lur() {
   [mut effects(heap_alloc)]
   closeSettings() {
     if(this.settingsWindow != 0u64) {
-      if(this.plexSign != 0) {
+      if(this.plexAuth.isActive()) {
         this.plexSignCancel()
       }
       // The fields leave the canvas with the window and wait for the next time.
@@ -6448,11 +6416,10 @@ Lur() {
     }
     if(s == 1) {
       // Details given by hand end a sign-in that is going on.
-      if(this.plexSign != 0) {
+      if(this.plexAuth.isActive()) {
         this.plexSignCancel()
       }
-      this.plexSignProblem = String{}
-      this.plexSignHint = String{}
+      this.plexAuth.clearProblem()
       if(!address.view().equals(this.plexUrl.view())) {
         this.sources[1].server = String{}
         this.clearPlexShelves()
@@ -6485,11 +6452,10 @@ Lur() {
   [mut effects(heap_alloc)]
   forgetSource([i32] s) {
     if(s == 1) {
-      if(this.plexSign != 0) {
+      if(this.plexAuth.isActive()) {
         this.plexSignCancel()
       }
-      this.plexSignProblem = String{}
-      this.plexSignHint = String{}
+      this.plexAuth.clearProblem()
       this.clearPlexShelves()
       this.plexUrl = String{}
       this.plexToken = String{}
@@ -6660,8 +6626,9 @@ Lur() {
   // The wheel moves the list of servers to choose from.
   [mut effects(none)]
   settingsScrolled([f64] x, [f64] y, [f64] distance) {
-    if(this.plexSign == 4 && inside(x, y, 26.0f64, settings_card_top(1, 0.0f64) + 40.0f64, settings_width() - 52.0f64, 66.0f64)) {
-      this.plexListScroll = most(0.0f64, this.plexListScroll + distance)
+    if(this.plexAuth.phase == PlexSignPhase.choosingServer &&
+       inside(x, y, 26.0f64, settings_card_top(1, 0.0f64) + 40.0f64, settings_width() - 52.0f64, 66.0f64)) {
+      this.plexAuth.listScroll = most(0.0f64, this.plexAuth.listScroll + distance)
     }
   }
 
@@ -6685,8 +6652,7 @@ Lur() {
       [String] text{ui_event_text()}
       this.setDraft(slot, text)
       if(slot == 1 || slot == 2) {
-        this.plexSignProblem = String{}
-        this.plexSignHint = String{}
+        this.plexAuth.clearProblem()
       }
       // A whole Plex address pasted where the token goes: the token is what stays.
       if(slot == 2 && text.view().contains(stringFrom("X-Plex-Token=").view())) {
@@ -6710,48 +6676,19 @@ Lur() {
 
   // --- Signing in to Plex -------------------------------------------------------------------------------------
   //
-  // Lur asks plex.tv for a sign-in code and opens Plex's own sign-in page with it in the browser; the password is
-  // typed there and never comes near Lur. plex.tv then answers the code with the account's token, lists the
-  // account's servers, and each server names the addresses it may be reached at. Lur keeps the server's address and
-  // its token, as if they had been typed.
+  // Thin coordinators over `PlexAuthState` and the helpers in `src/sources/plex_auth.prime`.
 
-  // plex.tv. A test names a stand-in on this machine by its port (the preference plexTvLocalPort).
-  [String effects(heap_alloc)]
-  plexTv() {
-    [i32] port{ps_ui_pref_get_int("plexTvLocalPort", 0)}
-    if(port > 0) {
-      return(stringFrom("http://127.0.0.1:") + stringFromI32(port))
-    }
-    return(stringFrom("https://plex.tv"))
-  }
-
-  [String effects(heap_alloc)]
-  plexAuthPage() {
-    [i32] port{ps_ui_pref_get_int("plexTvLocalPort", 0)}
-    if(port > 0) {
-      return(stringFrom("http://127.0.0.1:") + stringFromI32(port) + stringFrom("/auth"))
-    }
-    return(stringFrom("https://app.plex.tv/auth"))
-  }
-
-  // What Lur says of itself to plex.tv and to a server.
-  [String effects(heap_alloc)]
-  plexTvHeaders() {
-    [mut] headers{stringFrom("Accept: application/json\nX-Plex-Product: Lur\nX-Plex-Client-Identifier: ")}
-    headers = headers + own(this.plexClient)
-    return(headers)
-  }
-
-  // Moves the sign-in to `step`. While the user chooses a server the list lies where the card has its fields, so
+  // Moves the sign-in to `phase`. While the user chooses a server the list lies where the card has its fields, so
   // the fields are off the window for that long.
   [mut effects(heap_alloc)]
-  setPlexSign([i32] step) {
-    [bool] listed{this.plexSign == 4}
-    this.plexSign = step
-    if(this.settingsWindow == 0u64 || listed == (step == 4)) {
+  setPlexSign([PlexSignPhase] phase) {
+    [bool] listed{this.plexAuth.phase == PlexSignPhase.choosingServer}
+    [bool] choosing{phase == PlexSignPhase.choosingServer}
+    this.plexAuth.phase = phase
+    if(this.settingsWindow == 0u64 || listed == choosing) {
       return()
     }
-    if(step == 4) {
+    if(choosing) {
       this.settingsPaint.canvas.place(this.settingsField(1), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
       this.settingsPaint.canvas.place(this.settingsField(2), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
       this.settingsPaint.canvas.focus()
@@ -6765,15 +6702,15 @@ Lur() {
   [mut effects(heap_alloc)]
   plexSignIn() {
     this.clearPlexShelves()
-    this.plexSignRun = this.plexSignRun + 1
-    this.plexSignProblem = String{}
-    this.plexSignHint = String{}
-    this.plexAccountToken = String{}
-    this.plexPolling = false
-    this.setPlexSign(1)
+    [bool] wasListed{this.plexAuth.phase == PlexSignPhase.choosingServer}
+    this.plexAuth.beginSignIn()
+    if(wasListed) {
+      this.plexAuth.phase = PlexSignPhase.choosingServer
+      this.setPlexSign(PlexSignPhase.requestingPin)
+    }
     http_set_timeout(10.0f64)
-    this.trackRequest(http_post(this.plexTv() + stringFrom("/api/v2/pins?strong=true"), this.plexTvHeaders(), String{}),
-                      RequestKind.plexSignPin, stringFromI32(this.plexSignRun))
+    this.trackRequest(http_post(plex_tv_url() + stringFrom("/api/v2/pins?strong=true"), this.plexAuth.tvHeaders(),
+                                String{}), RequestKind.plexSignPin, stringFromI32(this.plexAuth.run))
     http_set_timeout(30.0f64)
     this.ensureTimer()
   }
@@ -6781,108 +6718,46 @@ Lur() {
   // Gives the sign-in up; what is still on its way is ignored when it arrives.
   [mut effects(heap_alloc)]
   plexSignCancel() {
-    this.plexSignRun = this.plexSignRun + 1
-    this.plexPolling = false
-    this.plexAccountToken = String{}
-    this.setPlexSign(0)
+    [PlexSignPhase] prev{this.plexAuth.phase}
+    this.plexAuth.cancel()
+    if(this.settingsWindow != 0u64 && prev == PlexSignPhase.choosingServer) {
+      this.placeField(1)
+      this.placeField(2)
+    }
   }
 
   [mut effects(heap_alloc)]
   plexSignFailed([String copy] problem, [String copy] hint) {
-    this.plexSignCancel()
-    this.plexSignProblem = problem
-    this.plexSignHint = hint
+    [PlexSignPhase] prev{this.plexAuth.phase}
+    this.plexAuth.fail(problem, hint)
+    if(this.settingsWindow != 0u64 && prev == PlexSignPhase.choosingServer) {
+      this.placeField(1)
+      this.placeField(2)
+    }
   }
 
   // Opens Plex's sign-in page for the code in the browser.
   [effects(heap_alloc)]
   plexOpenSignPage() {
-    [String] client{url_encode(this.plexClient.view())}
-    [String] code{url_encode(this.plexPinCode.view())}
-    [mut] page{this.plexAuthPage()}
-    page.append("#?clientID=")
-    page = page + client
-    page.append("&code=")
-    page = page + code
-    page.append("&context%5Bdevice%5D%5Bproduct%5D=Lur")
-    open_url(page)
-  }
-
-  // The addresses a server of the account may be reached at, best first, a space after each: on this network, then
-  // from outside, then through Plex's relay.
-  [String effects(heap_alloc)]
-  plexLinksOf([Document] doc, [i32] server) {
-    [mut] links{String{}}
-    [i32] connections{doc.get(server, stringFrom("connections").view())}
-    for([i32 mut] pass{0}; pass < 3; ++pass) {
-      [mut] node{doc.firstChild(connections)}
-      while(node >= 0) {
-        [bool] local{doc.boolValue(doc.get(node, stringFrom("local").view()))}
-        [bool] relay{doc.boolValue(doc.get(node, stringFrom("relay").view()))}
-        [i32 mut] rank{1}
-        if(relay) {
-          rank = 2
-        } else {
-          if(local) {
-            rank = 0
-          }
-        }
-        if(rank == pass) {
-          [String] uri{trim_slash(doc.text(doc.get(node, stringFrom("uri").view())))}
-          if(uri.count() > 0) {
-            links = links + uri
-            links.append(" ")
-          }
-          // A server on this network also answers plainly, for where its secure name cannot be looked up.
-          [String] address{doc.text(doc.get(node, stringFrom("address").view())).toOwned()}
-          [String] port{doc.text(doc.get(node, stringFrom("port").view())).toOwned()}
-          [bool] secure{uri.view().startsWith(stringFrom("https://").view())}
-          [bool] plain{address.count() > 0 && port.count() > 0 && !address.view().contains(stringFrom(":").view())}
-          if(rank == 0 && secure && plain) {
-            links.append("http://")
-            links = links + address
-            links.append(":")
-            links = links + port
-            links.append(" ")
-          }
-        }
-        node = doc.nextSibling(node)
-      }
-    }
-    return(links)
+    open_url(plex_auth_url(this.plexAuth.client.view(), this.plexAuth.pinCode.view()))
   }
 
   // The user's choice among the account's servers (or the only one): finds an address of it that answers.
   [mut effects(heap_alloc)]
   plexChoose([i32] index) {
-    if(index < 0 || index >= this.plexServerLinks.count()) {
+    [bool] wasListed{this.plexAuth.phase == PlexSignPhase.choosingServer}
+    if(!this.plexAuth.prepareProbe(index)) {
       return()
     }
-    this.plexPick = index
-    this.plexProbeLinks = vector<String>()
-    [String] links{this.plexServerLinks[index]}
-    [StringView] all{links.view()}
-    [mut] start{0}
-    for([i32 mut] i{0}; i < all.count(); ++i) {
-      if(convert<i32>(all.byteAt(i)) == 32) {
-        if(i > start) {
-          this.plexProbeLinks.push(all.slice(start, i).toOwned())
-        }
-        start = i + 1
-      }
+    if(this.settingsWindow != 0u64 && wasListed) {
+      this.placeField(1)
+      this.placeField(2)
     }
-    this.plexProbe = 0
-    this.plexSignProblem = String{}
-    this.plexSignHint = String{}
-    this.setPlexSign(5)
     // Every address is asked at once, so that one that does not answer costs no time.
-    this.plexProbeState = vector<i32>()
-    this.plexProbeSince = 0.0f64
     http_set_timeout(6.0f64)
-    for([i32 mut] i{0}; i < this.plexProbeLinks.count(); ++i) {
-      this.plexProbeState.push(0)
-      [String] link{this.plexProbeLinks[i]}
-      [mut] key{stringFromI32(this.plexSignRun)}
+    for([i32 mut] i{0}; i < this.plexAuth.probes.count(); ++i) {
+      [String] link{this.plexAuth.probes[i].link}
+      [mut] key{stringFromI32(this.plexAuth.run)}
       key.append("|")
       key = key + stringFromI32(i)
       this.trackRequest(http_get(link + stringFrom("/identity"), stringFrom("Accept: application/json")),
@@ -6897,28 +6772,21 @@ Lur() {
   // better one has failed (or, with `hurry`, the best that answered so far); with none left, says so.
   [mut effects(heap_alloc)]
   plexProbeSettle([bool] hurry) {
-    if(this.plexSign != 5) {
+    if(this.plexAuth.phase != PlexSignPhase.probingServer) {
       return()
     }
-    [mut] use{-1}
-    [mut] waiting{false}
-    for([i32 mut] i{0}; i < this.plexProbeState.count() && use < 0; ++i) {
-      [i32] state{this.plexProbeState[i]}
-      if(state == 1 && (!waiting || hurry)) {
-        use = i
-      }
-      if(state == 0) {
-        waiting = true
-      }
+    [i32] use{this.plexAuth.pickProbeWinner(hurry)}
+    if(use == -1) {
+      return()
     }
     if(use >= 0) {
       // It answers: its address and its token become the source's, as if they had been typed.
-      [String] link{this.plexProbeLinks[use]}
-      [String] token{this.plexServerTokens[this.plexPick]}
-      [String] name{this.plexServerNames[this.plexPick]}
+      [String] link{this.plexAuth.probes[use].link}
+      [String] token{this.plexAuth.servers[this.plexAuth.pick].token}
+      [String] name{this.plexAuth.servers[this.plexAuth.pick].name}
       if(this.tracing) {
         this.note(stringFrom("plex address ") + stringFromI32(use + 1) + stringFrom(" of ") +
-                  stringFromI32(this.plexProbeLinks.count()) + stringFrom(" answered first"))
+                  stringFromI32(this.plexAuth.probes.count()) + stringFrom(" answered first"))
       }
       this.plexSignCancel()
       this.draftPlexUrl = link
@@ -6927,16 +6795,13 @@ Lur() {
       this.sources[1].server = name
       return()
     }
-    if(waiting) {
-      return()
-    }
-    [String] name{this.plexServerNames[this.plexPick]}
+    [String] name{this.plexAuth.servers[this.plexAuth.pick].name}
     [String] problem{stringFrom("Can’t reach ") + name + stringFrom(" from here.")}
-    if(this.plexServerNames.count() > 1) {
+    if(this.plexAuth.servers.count() > 1) {
       // There are others to try.
-      this.plexSignProblem = problem
-      this.plexSignHint = String{}
-      this.setPlexSign(4)
+      this.plexAuth.problem = problem
+      this.plexAuth.hint = String{}
+      this.setPlexSign(PlexSignPhase.choosingServer)
     } else {
       this.plexSignFailed(problem, stringFrom("It may be off, or its remote access may be."))
     }
@@ -6946,22 +6811,12 @@ Lur() {
   // and an address of a server.
   [mut effects(heap_alloc)]
   plexSignAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
-    [String] run{stringFromI32(this.plexSignRun)}
+    [String] run{stringFromI32(this.plexAuth.run)}
     if(kind == RequestKind.plexSignProbe) {
       // One of the chosen server's addresses answered or failed.
-      [i32] which{part_number(key.view(), 1)}
-      if(part_number(key.view(), 0) != this.plexSignRun || this.plexSign != 5 || which >= this.plexProbeState.count()) {
-        return()
+      if(this.plexAuth.recordProbe(part_number(key.view(), 0), part_number(key.view(), 1), ok, clock_ms())) {
+        this.plexProbeSettle(false)
       }
-      if(ok) {
-        this.plexProbeState[which] = 1
-        if(this.plexProbeSince == 0.0f64) {
-          this.plexProbeSince = clock_ms()
-        }
-      } else {
-        this.plexProbeState[which] = 2
-      }
-      this.plexProbeSettle(false)
       return()
     }
     if(!key.view().equals(run.view())) {
@@ -6978,21 +6833,21 @@ Lur() {
         }
         return()
       }
-      this.plexPinId = doc.text(doc.get(doc.root(), stringFrom("id").view())).toOwned()
-      this.plexPinCode = doc.text(doc.get(doc.root(), stringFrom("code").view())).toOwned()
-      if(this.plexPinId.count() == 0 || this.plexPinCode.count() == 0) {
+      this.plexAuth.pinId = doc.text(doc.get(doc.root(), stringFrom("id").view())).toOwned()
+      this.plexAuth.pinCode = doc.text(doc.get(doc.root(), stringFrom("code").view())).toOwned()
+      if(this.plexAuth.pinId.count() == 0 || this.plexAuth.pinCode.count() == 0) {
         this.plexSignFailed(stringFrom("Plex didn’t start a sign-in."), stringFrom("Its answer had no code. Try again."))
         return()
       }
       [i32] life{doc.asI32Or(doc.get(doc.root(), stringFrom("expiresIn").view()), 900)}
-      this.plexPinUntil = clock_ms() + convert<f64>(life) * 1000.0f64
-      this.plexPollAt = clock_ms() + 1500.0f64
-      this.setPlexSign(2)
+      this.plexAuth.pinUntil = clock_ms() + convert<f64>(life) * 1000.0f64
+      this.plexAuth.pollAt = clock_ms() + 1500.0f64
+      this.setPlexSign(PlexSignPhase.waitingBrowser)
       this.plexOpenSignPage()
     }
     if(kind == RequestKind.plexSignPoll) {
-      this.plexPolling = false
-      if(this.plexSign != 2) {
+      this.plexAuth.polling = false
+      if(this.plexAuth.phase != PlexSignPhase.waitingBrowser) {
         return()
       }
       if(status == 404) {
@@ -7002,24 +6857,24 @@ Lur() {
       [Document] doc{parse(body.view())}
       if(!ok || !doc.parsed()) {
         // plex.tv was away this once.
-        this.plexPollAt = clock_ms() + 3000.0f64
+        this.plexAuth.pollAt = clock_ms() + 3000.0f64
         return()
       }
       [String] token{doc.text(doc.get(doc.root(), stringFrom("authToken").view())).toOwned()}
       if(token.count() == 0) {
-        this.plexPollAt = clock_ms() + 1200.0f64
+        this.plexAuth.pollAt = clock_ms() + 1200.0f64
         return()
       }
       // Through: Lur comes forward again and asks for the account's servers.
-      this.plexAccountToken = token
-      this.setPlexSign(3)
+      this.plexAuth.accountToken = token
+      this.setPlexSign(PlexSignPhase.fetchingServers)
       if(this.settingsWindow != 0u64) {
         ps_ui_window_show(this.settingsWindow)
       }
-      [mut] headers{this.plexTvHeaders()}
+      [mut] headers{this.plexAuth.tvHeaders()}
       headers = headers + stringFrom("\nX-Plex-Token: ") + token
       http_set_timeout(15.0f64)
-      this.trackRequest(http_get(this.plexTv() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
+      this.trackRequest(http_get(plex_tv_url() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
                         RequestKind.plexSignResources, run)
       http_set_timeout(30.0f64)
     }
@@ -7034,48 +6889,17 @@ Lur() {
         }
         return()
       }
-      this.plexServerNames = vector<String>()
-      this.plexServerNotes = vector<String>()
-      this.plexServerTokens = vector<String>()
-      this.plexServerLinks = vector<String>()
-      [mut] node{doc.firstChild(doc.root())}
-      while(node >= 0) {
-        [String] links{this.plexLinksOf(doc, node)}
-        if(doc.text(doc.get(node, stringFrom("provides").view())).contains(stringFrom("server").view()) &&
-           links.count() > 0) {
-          [mut] token{doc.text(doc.get(node, stringFrom("accessToken").view())).toOwned()}
-          if(token.count() == 0) {
-            token = this.plexAccountToken
-          }
-          [mut] note{stringFrom("Yours")}
-          [String] owner{doc.text(doc.get(node, stringFrom("sourceTitle").view())).toOwned()}
-          if(!doc.boolValue(doc.get(node, stringFrom("owned").view()))) {
-            note = stringFrom("Shared with you")
-            if(owner.count() > 0) {
-              note = stringFrom("Shared by ") + owner
-            }
-          }
-          [i32] presence{doc.get(node, stringFrom("presence").view())}
-          if(presence >= 0 && !doc.boolValue(presence)) {
-            note.append(" · offline")
-          }
-          this.plexServerNames.push(doc.text(doc.get(node, stringFrom("name").view())).toOwned())
-          this.plexServerNotes.push(note)
-          this.plexServerTokens.push(token)
-          this.plexServerLinks.push(links)
-        }
-        node = doc.nextSibling(node)
-      }
-      if(this.plexServerNames.count() == 0) {
+      this.plexAuth.servers = plex_parse_servers(doc, this.plexAuth.accountToken)
+      if(this.plexAuth.servers.count() == 0) {
         this.plexSignFailed(stringFrom("No Plex Media Server on this account."),
                             stringFrom("You’re signed in, but Plex lists no server."))
         return()
       }
-      if(this.plexServerNames.count() == 1) {
+      if(this.plexAuth.servers.count() == 1) {
         this.plexChoose(0)
       } else {
-        this.plexListScroll = 0.0f64
-        this.setPlexSign(4)
+        this.plexAuth.listScroll = 0.0f64
+        this.setPlexSign(PlexSignPhase.choosingServer)
       }
     }
   }
@@ -7231,7 +7055,7 @@ Lur() {
         }
       }
     }
-    if(s == 1 && this.plexSign != 0) {
+    if(s == 1 && this.plexAuth.isActive()) {
       word = stringFrom("Signing in…")
       ink = text_dim()
       dotFill = with_alpha(text_normal(), 0.6f64 + 0.4f64 * sine(this.now / 160.0f64))
@@ -7433,10 +7257,10 @@ Lur() {
     [bool] saved{savedUrl.count() > 0 && savedSecret.count() > 0}
     [bool] edited{!address.view().equals(savedUrl.view()) || !secret.view().equals(savedSecret.view())}
     [bool] on{this.sources[s].on}
-    // How far a sign-in to Plex is (0 when there is none).
-    [i32 mut] sign{0}
+    // How far a sign-in to Plex is (idle when there is none).
+    [PlexSignPhase mut] sign{PlexSignPhase.idle}
     if(s == 1) {
-      sign = this.plexSign
+      sign = this.plexAuth.phase
     }
     // The Plex card grows by its rows of libraries.
     [f64 mut] grown{0.0f64}
@@ -7444,7 +7268,7 @@ Lur() {
       grown = this.plexExtra()
     }
     this.drawCard(s, top, 150.0f64 + grown, name, saved)
-    if(sign == 4) {
+    if(sign == PlexSignPhase.choosingServer) {
       this.drawServerList(top)
       return()
     }
@@ -7524,7 +7348,7 @@ Lur() {
     [mut] helpText{stringFrom("How do I find my token? ↗")}
     [HitKind mut] helpKind{HitKind.setHelp}
     [bool mut] link{true}
-    if(s == 1 && sign == 0) {
+    if(s == 1 && sign == PlexSignPhase.idle) {
       if(!filled) {
         action = stringFrom("SIGN IN WITH PLEX")
         actKind = HitKind.setSignIn
@@ -7534,11 +7358,11 @@ Lur() {
         if(address.count() == 0 && secret.count() == 0) {
           line = stringFrom("Sign in, or add a server by hand.")
         }
-        if(this.plexSignProblem.count() > 0) {
+        if(this.plexAuth.problem.count() > 0) {
           mark = 3
-          line = this.plexSignProblem
+          line = this.plexAuth.problem
           lineInk = warm_red()
-          note = this.plexSignHint
+          note = this.plexAuth.hint
           help = note.count() == 0
         }
       } else {
@@ -7549,7 +7373,7 @@ Lur() {
         }
       }
     }
-    if(sign != 0) {
+    if(sign != PlexSignPhase.idle) {
       mark = 1
       lineInk = text_bright()
       note = String{}
@@ -7559,20 +7383,20 @@ Lur() {
       canAct = true
       lit = false
       forget = false
-      if(sign == 1) {
+      if(sign == PlexSignPhase.requestingPin) {
         line = stringFrom("Asking Plex for a sign-in page…")
       }
-      if(sign == 2) {
+      if(sign == PlexSignPhase.waitingBrowser) {
         line = stringFrom("Finish signing in in your browser.")
         help = true
         helpText = stringFrom("Open the sign-in page again ↗")
         helpKind = HitKind.setSignPage
       }
-      if(sign == 3) {
+      if(sign == PlexSignPhase.fetchingServers) {
         line = stringFrom("Signed in. Finding your servers…")
       }
-      if(sign == 5) {
-        [String] chosen{this.plexServerNames[this.plexPick]}
+      if(sign == PlexSignPhase.probingServer) {
+        [String] chosen{this.plexAuth.servers[this.plexAuth.pick].name}
         line = stringFrom("Reaching ") + chosen + stringFrom("…")
       }
     }
@@ -7715,9 +7539,9 @@ Lur() {
     [f64] x{26.0f64}
     [f64] width{settings_width() - 52.0f64}
     [f64] listY{top + 40.0f64}
-    [i32] count{this.plexServerNames.count()}
-    this.plexListScroll = limit(this.plexListScroll, 0.0f64, most(0.0f64, convert<f64>(count - 3) * 22.0f64))
-    [i32] first{convert<i32>(this.plexListScroll / 22.0f64 + 0.5f64)}
+    [i32] count{this.plexAuth.servers.count()}
+    this.plexAuth.listScroll = limit(this.plexAuth.listScroll, 0.0f64, most(0.0f64, convert<f64>(count - 3) * 22.0f64))
+    [i32] first{convert<i32>(this.plexAuth.listScroll / 22.0f64 + 0.5f64)}
     p.well(x, listY, width, 66.0f64, well_black())
     p.rect(x + 1.0f64, listY + 1.0f64, width - 2.0f64, 2.0f64, 0x00000059u64)
     [f64 mut] right{x + width - 12.0f64}
@@ -7746,8 +7570,8 @@ Lur() {
       }
       p.canvas.strokeRect(x + 10.0f64, ry + 6.0f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, ink)
       p.canvas.strokeRect(x + 10.0f64, ry + 12.5f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, ink)
-      [String] note{this.plexServerNotes[index]}
-      [String] name{this.plexServerNames[index]}
+      [String] note{this.plexAuth.servers[index].note}
+      [String] name{this.plexAuth.servers[index].name}
       [f64] noteWidth{p.width(11.5f64, 400, note)}
       p.textRight(right, ry + 15.5f64, 11.5f64, 400, text_dim(), note)
       p.text(x + 30.0f64, ry + 15.5f64, 12.5f64, 500, ink, p.fit(name, 12.5f64, 500, right - noteWidth - 16.0f64 - x - 30.0f64))
@@ -7760,10 +7584,10 @@ Lur() {
     [mut] line{stringFrom("Choose the server to play from.")}
     [u64 mut] lineInk{text_bright()}
     [f64 mut] textX{26.0f64}
-    if(this.plexSignProblem.count() > 0) {
+    if(this.plexAuth.problem.count() > 0) {
       this.drawMark(3, textX + 6.0f64, rowY + 10.0f64)
       textX = textX + 20.0f64
-      line = this.plexSignProblem
+      line = this.plexAuth.problem
       lineInk = warm_red()
     }
     p.text(textX, rowY + 14.5f64, 12.5f64, 400, lineInk, p.fit(line, 12.5f64, 400, actX - 12.0f64 - textX))
