@@ -90,6 +90,7 @@ Lur() {
   [vector<Hit> mut] hits{vector<Hit>()}
 
   [Library mut] library{Library{}}
+  [Library mut] stagingLibrary{Library{}}
   [vector<Playlist> mut] playlists{vector<Playlist>()}
   [vector<PlaylistEntry> mut] entries{vector<PlaylistEntry>()}
   // The playlist shown under the player (its id), and the playing queue / shuffle bag / history.
@@ -245,6 +246,11 @@ Lur() {
   [Channel<ArtJob> mut] artJobs{Channel<ArtJob>{[capacity] 1i32}}
   [Channel<ArtResult> mut] artDone{Channel<ArtResult>{[capacity] 1i32}}
   [i32 mut] artGeneration{1}
+  // Bounded channels connecting the UI thread to the main()-owned indexer worker.
+  [Channel<IndexJob> mut] indexJobs{Channel<IndexJob>{[capacity] 1i32}}
+  [Channel<IndexResult> mut] indexDone{Channel<IndexResult>{[capacity] 1i32}}
+  [i32 mut] indexGen{0}
+  [bool mut] indexPending{false}
 
   // --- Lookups ------------------------------------------------------------------------------------------------
 
@@ -737,7 +743,7 @@ Lur() {
   }
 
   // Moves the animations on by the time since the last tick; stops the timer when nothing moves.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   tick() {
     [f64] now{clock_ms()}
     [mut] step{(now - this.lastTick) / 1000.0f64}
@@ -1112,6 +1118,10 @@ Lur() {
     if(this.library.tracks[track].source == SourceKind.plex) {
       [i32] before{this.library.tracks[track].rating}
       this.library.tracks[track].rating = halves
+      [i32] staged{this.stagingLibrary.findTrack(key.view())}
+      if(staged >= 0) {
+        this.stagingLibrary.tracks[staged].rating = halves
+      }
       // Plex counts to 10 as Lur does, and takes -1 for no rating.
       [mut] sent{stringFromI32(halves)}
       if(halves == 0) {
@@ -1131,6 +1141,10 @@ Lur() {
       [u64] request{http_put(link, this.plexHeaders(), String{})}
       if(request == 0) {
         this.library.tracks[track].rating = before
+        [i32] stagedRevert{this.stagingLibrary.findTrack(key.view())}
+        if(stagedRevert >= 0) {
+          this.stagingLibrary.tracks[stagedRevert].rating = before
+        }
         this.ratingFlash = this.now + 1500.0f64
         return()
       }
@@ -1156,6 +1170,10 @@ Lur() {
     [i32] track{this.library.findTrack(parts.splitPart(stringFrom("|").view(), 0))}
     if(track >= 0) {
       this.library.tracks[track].rating = part_number(parts, 1)
+      [i32] stagedKeep{this.stagingLibrary.findTrack(this.library.tracks[track].key.view())}
+      if(stagedKeep >= 0) {
+        this.stagingLibrary.tracks[stagedKeep].rating = part_number(parts, 1)
+      }
     }
     this.ratingFlash = this.now + 1500.0f64
   }
@@ -1370,7 +1388,7 @@ Lur() {
     return(input_over_art(this))
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   mouseUp([f64] x, [f64] y) {
     input_mouse_up(this, x, y)
   }
@@ -1460,7 +1478,7 @@ Lur() {
     this.requests.push(InFlightRequest{[handle] request, [kind] kind, [key] key})
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   setSourceOn([i32] s, [bool] on) {
     this.sources[s].on = on
     this.dirty = true
@@ -1472,7 +1490,7 @@ Lur() {
       this.sources[s].status = SourceStatus.off
       this.sources[s].loading = false
       this.endReading(s)
-      this.library.dropSource(source_of_code(s))
+      this.stagingLibrary.dropSource(source_of_code(s))
       this.reindex()
     }
   }
@@ -1556,26 +1574,77 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   scanDone() {
     this.scan = 0
-    this.library.dropSource(SourceKind.local)
+    this.stagingLibrary.dropSource(SourceKind.local)
     for([i32 mut] i{0}; i < this.scanned.count(); ++i) {
-      this.library.addTrack(this.scanned[i])
+      this.stagingLibrary.addTrack(this.scanned[i])
     }
     this.scanned = vector<Track>()
     this.sources[0].status = SourceStatus.connected
     this.reindex()
   }
 
-  // After the library changed: albums and orders again, playlists pointed at it, the queue following.
-  [mut effects(heap_alloc)]
+  // After the library changed: offload indexing to the worker; retries on next drain if backpressured.
+  [mut effects(heap_alloc, channel)]
   reindex() {
+    this.indexGen = this.indexGen + 1
+    this.indexPending = true
+    this.flushPendingIndex()
+  }
+
+  [mut effects(heap_alloc, channel)]
+  flushPendingIndex() {
+    if(!this.indexPending) {
+      return()
+    }
+    [IndexJob mut] job{IndexJob{}}
+    job.generation = this.indexGen
+    job.tracks = this.stagingLibrary.tracks
+    if(this.indexJobs.trySend(job)) {
+      this.indexPending = false
+    }
+  }
+
+  [mut effects(heap_alloc, channel)]
+  drainIndexResults() {
+    [bool mut] more{true}
+    while(more) {
+      pick(this.indexDone.tryReceive()) {
+        none {
+          more = false
+        }
+        some(result) {
+          this.applyIndexResult(result)
+        }
+      }
+    }
+    this.flushPendingIndex()
+  }
+
+  [mut effects(heap_alloc)]
+  applyIndexResult([IndexResult] result) {
+    if(result.generation < this.indexGen) {
+      return()
+    }
     [mut] currentKey{String{}}
     if(this.current >= 0 && this.current < this.library.tracks.count()) {
       currentKey = this.library.tracks[this.current].key
     }
-    this.library.index()
+    [Library mut] next{result.library}
+    // Preserve already-loaded cover handles, pending state, and accent colors by album key.
+    for([i32 mut] a{0}; a < next.albums.count(); ++a) {
+      [i32] was{this.library.findAlbum(next.albums[a].key.view())}
+      if(was >= 0) {
+        [Album] before{this.library.albums[was]}
+        next.albums[a].image = before.image
+        next.albums[a].imageTried = before.imageTried
+        next.albums[a].imagePending = before.imagePending
+        next.albums[a].accent = before.accent
+      }
+    }
+    this.library = next
     this.sourceTracks = vector<i32>()
     this.sourceAlbums = vector<i32>()
     for([i32 mut] s{0}; s < source_count(); ++s) {
@@ -1830,7 +1899,7 @@ Lur() {
 
   // After a page of Plex tracks: the source is there as soon as it has something to show, the albums are built
   // again each time the tracks have doubled, and once more when the last page is in.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexProgress() {
     [i32] loaded{this.plexLoadedCount()}
     if(this.plexPagesLeft <= 0) {
@@ -1838,8 +1907,12 @@ Lur() {
       this.sources[1].loading = false
       this.reindex()
       if(this.tracing) {
+        [i32 mut] albums{0}
+        if(this.sourceAlbums.count() > 1) {
+          albums = this.sourceAlbums[1]
+        }
         this.note(stringFrom("plex library read: ") + stringFromI32(loaded) + stringFrom(" tracks, ") +
-                  stringFromI32(this.sourceAlbums[1]) + stringFrom(" albums"))
+                  stringFromI32(albums) + stringFrom(" albums"))
       }
       return()
     }
@@ -1853,7 +1926,7 @@ Lur() {
 
   // An answer to a page of the Plex library, to a page of a playlist, or to how much a library that is
   // left out holds.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexPage([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [StringView] parts{key.view()}
     if(part_number(parts, 0) != this.plexRun) {
@@ -1908,15 +1981,15 @@ Lur() {
     [i32] items{doc.get(container, stringFrom("Metadata").view())}
     [mut] node{doc.firstChild(items)}
     [mut] count{0}
-    [i32] before{this.library.tracks.count()}
+    [i32] before{this.stagingLibrary.tracks.count()}
     while(node >= 0) {
       [mut] track{this.plexTrack(doc, node)}
       track.shelf = shelf
-      this.library.addTrack(track)
+      this.stagingLibrary.addTrack(track)
       count = count + 1
       node = doc.nextSibling(node)
     }
-    [i32] added{this.library.tracks.count() - before}
+    [i32] added{this.stagingLibrary.tracks.count() - before}
     [i32] said{doc.asI32Or(doc.get(container, stringFrom("totalSize").view()), -1)}
     if(this.tracing) {
       [mut] line{stringFrom("plex page: library ")}
@@ -2016,7 +2089,7 @@ Lur() {
     this.enqueue(RequestKind.jellyfinLibraryPage, key, url)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   jellyfinProgress() {
     if(this.jellyfinPagesLeft <= 0) {
       this.sources[2].status = SourceStatus.connected
@@ -2036,7 +2109,7 @@ Lur() {
   }
 
   // An answer to a page of the Jellyfin library or of a playlist.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   jellyfinPage([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [StringView] parts{key.view()}
     if(part_number(parts, 0) != this.jellyfinRun) {
@@ -2067,13 +2140,13 @@ Lur() {
     [i32] items{doc.get(doc.root(), stringFrom("Items").view())}
     [mut] node{doc.firstChild(items)}
     [mut] count{0}
-    [i32] before{this.library.tracks.count()}
+    [i32] before{this.stagingLibrary.tracks.count()}
     while(node >= 0) {
-      this.library.addTrack(this.jellyfinTrack(doc, node))
+      this.stagingLibrary.addTrack(this.jellyfinTrack(doc, node))
       count = count + 1
       node = doc.nextSibling(node)
     }
-    [i32] added{this.library.tracks.count() - before}
+    [i32] added{this.stagingLibrary.tracks.count() - before}
     [i32] said{doc.asI32Or(doc.get(doc.root(), stringFrom("TotalRecordCount").view()), -1)}
     if(start == 0 && count > 0) {
       for([i32 mut] next{count}; next < said; next = next + page_size()) {
@@ -2126,7 +2199,7 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     if(!ok) {
       this.sourceFailed(1, status)
@@ -2160,7 +2233,7 @@ Lur() {
           this.plexShelves[i].on = 0
         }
       }
-      this.library.dropSource(SourceKind.plex)
+      this.stagingLibrary.dropSource(SourceKind.plex)
       this.reindex()
       this.plexGenreAt = StringMap<i32>{}
       this.plexGenreTexts = vector<String>()
@@ -2230,7 +2303,7 @@ Lur() {
 
   // Uses library `at` of the Plex server or leaves it out, and remembers which: a library that comes back is read,
   // one that goes leaves the tracks it gave.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   setPlexShelf([i32] at, [bool] on) {
     if(at < 0 || at >= this.plexShelves.count()) {
       return()
@@ -2268,7 +2341,7 @@ Lur() {
     } else {
       // Its pages still in line are not asked for; those under way are dropped as they come.
       this.plexPagesLeft = this.plexPagesLeft - this.jobs.clearForPlexShelf(this.plexRun, shelf)
-      this.library.dropShelf(SourceKind.plex, shelf)
+      this.stagingLibrary.dropShelf(SourceKind.plex, shelf)
       if(this.plexPagesLeft <= 0) {
         this.sources[1].loading = false
       }
@@ -2303,14 +2376,14 @@ Lur() {
   }
 
   // Asks for the music and the playlists of `jellyfinUser`.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   readJellyfinLibrary() {
     if(this.jellyfinUser.count() == 0) {
       this.sourceFailed(2, -1)
       return()
     }
     [String] lists{jellyfin_playlists_url(this.jellyfinUrl, this.jellyfinUser)}
-    this.library.dropSource(SourceKind.jellyfin)
+    this.stagingLibrary.dropSource(SourceKind.jellyfin)
     this.reindex()
     this.jellyfinIndexAt = 1
     this.jellyfinPagesLeft = 0
@@ -2321,7 +2394,7 @@ Lur() {
     this.trackRequest(http_get(lists, this.jellyfinHeaders()), RequestKind.jellyfinPlaylists, String{})
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   jellyfinAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     if(!ok) {
       // An API key belongs to no user, so the server cannot say who "me" is: ask who there is instead.
@@ -2762,11 +2835,13 @@ Lur() {
     }
     if(kind == UiEventKind.wake) {
       this.drainArtResults()
+      this.drainIndexResults()
     }
     if(kind == UiEventKind.other) {
       this.settingsEvent(event)
     }
     this.drainArtResults()
+    this.drainIndexResults()
     if(this.settings.requested) {
       this.settings.requested = false
       this.openSettings()
@@ -2927,6 +3002,14 @@ Lur() {
     }
     // The last page: the tracks that came before their album's or artist's genre take it now. Those still to
     // come take it as they are read.
+    for([i32 mut] i{0}; i < this.stagingLibrary.tracks.count(); ++i) {
+      if(this.stagingLibrary.tracks[i].source == SourceKind.plex && this.stagingLibrary.tracks[i].genre.count() == 0) {
+        [String] found{this.plexGenreOf(this.stagingLibrary.tracks[i].parentId, this.stagingLibrary.tracks[i].grandId)}
+        if(found.count() > 0) {
+          this.stagingLibrary.tracks[i].genre = found
+        }
+      }
+    }
     for([i32 mut] i{0}; i < this.library.tracks.count(); ++i) {
       if(this.library.tracks[i].source == SourceKind.plex && this.library.tracks[i].genre.count() == 0) {
         [String] found{this.plexGenreOf(this.library.tracks[i].parentId, this.library.tracks[i].grandId)}
@@ -3057,7 +3140,12 @@ Lur() {
     }
     [i32] items{doc.get(doc.get(doc.root(), stringFrom("MediaContainer").view()), stringFrom("Metadata").view())}
     if(doc.count(items) > 0) {
-      this.library.tracks[at].plays = doc.asI32Or(doc.get(doc.at(items, 0), stringFrom("viewCount").view()), 0)
+      [i32] viewCount{doc.asI32Or(doc.get(doc.at(items, 0), stringFrom("viewCount").view()), 0)}
+      this.library.tracks[at].plays = viewCount
+      [i32] stagedPlays{this.stagingLibrary.findTrack(this.library.tracks[at].key.view())}
+      if(stagedPlays >= 0) {
+        this.stagingLibrary.tracks[stagedPlays].plays = viewCount
+      }
     }
   }
 
@@ -3135,7 +3223,7 @@ Lur() {
   }
 
   // Uses the folder that is typed: remembers it and reads it.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   applyFolder() {
     [String] typed{this.settings.draftFolder.view().trim().toOwned()}
     this.musicFolder = typed
@@ -3147,7 +3235,7 @@ Lur() {
 
   // Connects server source `s` with what is typed: the address in full and the secret alone become its settings
   // (the fields show them so), the source goes on, and its card follows the answer.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   settingsConnect([i32] s) {
     [String] address{this.settings.typedAddress(s)}
     [String] secret{this.settings.typedSecret(s)}
@@ -3189,7 +3277,7 @@ Lur() {
   }
 
   // Forgets the address and the secret of server source `s` and turns it off.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   forgetSource([i32] s) {
     if(s == 1) {
       if(this.plexAuth.isActive()) {
@@ -3248,7 +3336,7 @@ Lur() {
   }
 
   // A press that is let go on the spot it began on does what the spot is for.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   settingsUp([f64] x, [f64] y) {
     [Hit] hit{this.settings.pointerUp(x, y)}
     [HitKind] pressed{hit.kind}
@@ -3330,7 +3418,7 @@ Lur() {
   }
 
   // What a text field reports: its text as it is typed (20), Return (21), and the keyboard coming and going (43).
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   settingsEvent([UiEvent] event) {
     [i32] slot{this.settings.slotOf(event.widget)}
     if(!this.settings.isOpen() || slot < 0) {
@@ -3440,7 +3528,7 @@ Lur() {
   }
 
   // The user's choice among the account's servers (or the only one): finds an address of it that answers.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexChoose([i32] index) {
     [bool] wasListed{this.plexAuth.phase == PlexSignPhase.choosingServer}
     if(!this.plexAuth.prepareProbe(index)) {
@@ -3467,7 +3555,7 @@ Lur() {
 
   // Decides among the addresses of the chosen server once enough is known: the best one that answered when every
   // better one has failed (or, with `hurry`, the best that answered so far); with none left, says so.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexProbeSettle([bool] hurry) {
     if(this.plexAuth.phase != PlexSignPhase.probingServer) {
       return()
@@ -3506,7 +3594,7 @@ Lur() {
 
   // An answer on the way through a sign-in: the code, whether the user is through, the account's servers,
   // and an address of a server.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexSignAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [String] run{stringFromI32(this.plexAuth.run)}
     if(kind == RequestKind.plexSignProbe) {

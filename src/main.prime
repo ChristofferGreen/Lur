@@ -14,6 +14,7 @@ import /std/ui/canvas/*
 import /std/sync/*
 import<"./domain/model.prime">
 import<"./workers/artwork.prime">
+import<"./workers/indexer.prime">
 import<"./domain/text.prime">
 import<"./domain/genre.prime">
 import<"./ui/draw.prime">
@@ -99,9 +100,14 @@ main() {
   [Channel<ArtJob>] artJobs{Channel<ArtJob>{[capacity] 32i32}}
   [Channel<ArtResult>] artDone{Channel<ArtResult>{[capacity] 32i32}}
   [Task<void>] artWorker{[spawn] run_art_worker(artJobs, artDone)}
+  [Channel<IndexJob>] indexJobs{Channel<IndexJob>{[capacity] 8i32}}
+  [Channel<IndexResult>] indexDone{Channel<IndexResult>{[capacity] 8i32}}
+  [Task<void>] indexWorker{[spawn] run_index_worker(indexJobs, indexDone)}
   [mut] lur{Lur{}}
   lur.artJobs = artJobs
   lur.artDone = artDone
+  lur.indexJobs = indexJobs
+  lur.indexDone = indexDone
   lur.start(window)
   lur.draw()
   ps_ui_window_show(window)
@@ -116,6 +122,8 @@ main() {
   lur.saveSession(true)
   artJobs.close()
   wait(artWorker)
+  indexJobs.close()
+  wait(indexWorker)
   [bool mut] moreArt{true}
   while(moreArt) {
     pick(artDone.tryReceive()) {

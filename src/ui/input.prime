@@ -181,7 +181,7 @@ input_over_art([Lur] app) {
   return(inside(app.pointerX, app.pointerY, 12.0f64, 38.0f64, 160.0f64, 160.0f64))
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 input_mouse_up([Lur mut] app, [f64] x, [f64] y) {
   app.pointerX = x
   app.pointerY = y

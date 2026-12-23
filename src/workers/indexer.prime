@@ -1,0 +1,69 @@
+// Indexer worker: offloads Library.index() (album grouping, track sorting, artist collection)
+// from the UI thread onto a main()-owned worker task communicating over bounded channels.
+
+import /std/collections/*
+import /std/sync/*
+
+[struct]
+IndexJob() {
+  [i32 mut] generation{0}
+  [vector<Track> mut] tracks{vector<Track>()}
+}
+
+[struct]
+IndexResult() {
+  [i32 mut] generation{0}
+  [Library mut] library{Library{}}
+}
+
+// Pure library indexing helper: builds a fresh Library from `job.tracks` and runs `library.index()`.
+// Zero UI host calls so unit tests can execute it directly on the VM.
+[IndexResult effects(heap_alloc)]
+index_build_library([IndexJob] job) {
+  [Library mut] library{Library{}}
+  for([i32 mut] i{0}; i < job.tracks.count(); ++i) {
+    library.addTrack(job.tracks[i])
+  }
+  library.index()
+  [IndexResult mut] result{IndexResult{}}
+  result.generation = job.generation
+  result.library = library
+  return(result)
+}
+
+// Pure worker loop (no UI wake calls) so it stays VM-testable without UI host symbols.
+// Exits cleanly once `jobs` is closed and drained. Uses trySend so a full result channel never deadlocks.
+[effects(heap_alloc, channel)]
+index_worker_run([Channel<IndexJob>] jobs, [Channel<IndexResult>] done) {
+  [bool mut] open{true}
+  while(open) {
+    pick(jobs.receive()) {
+      none {
+        open = false
+      }
+      some(job) {
+        [IndexResult] result{index_build_library(job)}
+        done.trySend(result)
+      }
+    }
+  }
+}
+
+// UI-bound worker entry owned by main(). Loops on `jobs`, posts indexed libraries to `done`,
+// and wakes the UI event loop after each result. Exits cleanly once `jobs` is closed and drained.
+[effects(heap_alloc, channel)]
+run_index_worker([Channel<IndexJob>] jobs, [Channel<IndexResult>] done) {
+  [bool mut] open{true}
+  while(open) {
+    pick(jobs.receive()) {
+      none {
+        open = false
+      }
+      some(job) {
+        [IndexResult] result{index_build_library(job)}
+        done.trySend(result)
+        ps_ui_wake()
+      }
+    }
+  }
+}
