@@ -23,13 +23,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 Uses PrimeStruct's `[extern(...)]` FFI strictly at the edges for OS and C library capabilities—with header `static_assert` ABI checks, `effects(ffi)`, RAII `[opaque handle destroy(...)]` wrappers, and explicit `thread_safe` / `main_thread_only` annotations. Never wrap OS thread creation (`pthread_create`, `std::thread`, GCD) or invoke PrimeStruct callbacks from foreign threads.
 
-### T22 — Store Plex/Jellyfin credentials in macOS Keychain via a foreign `.psa` library
-- **Scope:** Add a thin `[extern(abi="c")]` foreign library wrapper over `Security.framework` (`SecItem*`) for the `appkit` build, paired with an in-memory/no-op stub for `headless` tests. Migrate existing Plex/Jellyfin tokens and API keys out of plaintext preferences into Keychain while keeping `Lur`'s credential logic behind a safe PrimeStruct interface.
-- **Acceptance criteria:**
-  - New and migrated Plex tokens and Jellyfin API keys are stored in macOS Keychain rather than plaintext preferences.
-  - Headless tests run cleanly against the stub without prompting macOS Keychain dialogs.
-  - No `Security.framework` headers or raw `RawPointer` calls leak into `src/ui/*` or `src/domain/*`.
-
 ### T23 — Add macOS Now Playing & media-key support via a thin C/Obj-C++ foreign library
 - **Scope:** Add a small foreign `.psa` shim integrating `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` for the `appkit` build (with a no-op stub for `headless`). Have the shim push media-key commands into a thread-safe queue and call `ps_ui_wake()` rather than invoking PrimeStruct callbacks from foreign/system threads, so `Lur` drains them cleanly in the main event loop.
 - **Acceptance criteria:**
