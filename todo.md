@@ -13,13 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T12 — Extract playback queue, shuffle bag & history into `src/domain/playback.prime`
-- **Scope:** Move queue management, shuffle-bag drawing, history walking, next/previous/repeat/seek/resume state transitions out of `src/app.prime` into `src/domain/playback.prime` (decoupled from `Painter` and `ps_ui_*` calls). Add `tests/unit/playback_test.prime` with parameterized property tests verifying shuffle-bag invariants (every track played once before refill, `previous` walks back cleanly, repeat behaviors).
-- **Acceptance criteria:**
-  - `src/domain/playback.prime` has no UI dependencies.
-  - Property tests in `tests/unit/playback_test.prime` pass via `primec --test`.
-  - Headless playback scenarios and `appkit` build pass.
-
 ### T13 — Extract session persistence and ratings into `src/domain/session.prime` and `src/domain/ratings.prime`
 - **Scope:** Move `playlists.tsv`, `session.tsv`, and preferences serialization/deserialization into `src/domain/session.prime`, and local ratings storage + Plex rating sync logic into `src/domain/ratings.prime`. Add unit tests covering TSV round-trips and malformed lines.
 - **Acceptance criteria:**
