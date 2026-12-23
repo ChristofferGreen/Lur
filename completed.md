@@ -12,3 +12,4 @@
 - 2026-12-23 (`eeabaf1`) — T8: Replace magic state/command integers with typed enums (`CommandId`, `InputFocus`, `SeekStyle`, `SeekBare`, `SeekColor`, `TimelineState`, `RequestKind`)
 - 2026-12-23 (`54115ae`) — T9: Extract Plex OAuth sign-in & server probing into `src/sources/plex_auth.prime` (`PlexSignPhase`, `PlexServerCandidate`, `PlexProbeEntry`, `PlexAuthState`)
 - 2026-12-23 (`c58b279`) — T10: Extract Settings window state & rendering into `src/ui/settings_view.prime` (`ChipRect`, `SettingsState`; `app.prime` -887 lines)
+- 2026-12-23 (`8b92f0e`) — T11: Extract seek bar config, context menu & rendering into `src/ui/seekbar_view.prime` (`SeekBarConfig`; `app.prime` -461 lines)

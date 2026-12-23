@@ -13,12 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T11 — Extract seek bar rendering, config & context menu into `src/ui/seekbar_view.prime`
-- **Scope:** Move seek bar drawing (`drawSeekBar`, `drawSeekBare`, `drawSeekThin`, `seekTop`, `seekAccent`, seek tooltip), seek menu setup/command handling, and `seekStyle`/`seekMirror`/`seekLive`/`seekColor`/`seekRemaining`/`seekTip`/`seekBare` fields into `src/ui/seekbar_view.prime` behind a `SeekBarConfig` struct.
-- **Acceptance criteria:**
-  - All seek bar rendering and menu logic live in `src/ui/seekbar_view.prime`.
-  - Headless `07-seek-hover` scenario and `appkit` build pass.
-
 ### T12 — Extract playback queue, shuffle bag & history into `src/domain/playback.prime`
 - **Scope:** Move queue management, shuffle-bag drawing, history walking, next/previous/repeat/seek/resume state transitions out of `src/app.prime` into `src/domain/playback.prime` (decoupled from `Painter` and `ps_ui_*` calls). Add `tests/unit/playback_test.prime` with parameterized property tests verifying shuffle-bag invariants (every track played once before refill, `previous` walks back cleanly, repeat behaviors).
 - **Acceptance criteria:**
