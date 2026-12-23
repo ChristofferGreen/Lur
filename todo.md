@@ -13,13 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T13 — Extract session persistence and ratings into `src/domain/session.prime` and `src/domain/ratings.prime`
-- **Scope:** Move `playlists.tsv`, `session.tsv`, and preferences serialization/deserialization into `src/domain/session.prime`, and local ratings storage + Plex rating sync logic into `src/domain/ratings.prime`. Add unit tests covering TSV round-trips and malformed lines.
-- **Acceptance criteria:**
-  - Pure TSV parsing/formatting functions live in `src/domain/session.prime` and `src/domain/ratings.prime`.
-  - Unit tests pass via `primec --test`.
-  - Headless scenarios and `appkit` build pass.
-
 ### T14 — Extract source fetchers & paged job queue into `src/sources/`
 - **Scope:** Move local folder scanning (`src/sources/local.prime`), Plex pagination/genres/timeline reporting (`src/sources/plex.prime`), and Jellyfin pagination/auth (`src/sources/jellyfin.prime`) out of `src/app.prime`. Replace parallel vectors with typed structs: `InFlightRequest` (`requests`/`requestKinds`/`requestKeys`), `FetchJob` (`jobKinds`/`jobKeys`/`jobUrls`), and `PlexShelf` (`plexShelves`/`Names`/`Ids`/`Totals`/`Loaded`/`On`).
 - **Acceptance criteria:**

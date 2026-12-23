@@ -14,3 +14,4 @@
 - 2026-12-23 (`c58b279`) — T10: Extract Settings window state & rendering into `src/ui/settings_view.prime` (`ChipRect`, `SettingsState`; `app.prime` -887 lines)
 - 2026-12-23 (`8b92f0e`) — T11: Extract seek bar config, context menu & rendering into `src/ui/seekbar_view.prime` (`SeekBarConfig`; `app.prime` -461 lines)
 - 2026-12-23 (`8ba1e80`) — T12: Extract `PlaybackQueue` into `src/domain/playback.prime` (zero UI deps, fixes shuffle `roundComplete` bug) + 6 unit tests in `tests/unit/playback_test.prime`
+- 2026-12-23 (`5612070`) — T13: Extract `RatingsStore` (`src/domain/ratings.prime`) & TSV persistence (`src/domain/session.prime`) + 4 unit tests in `tests/unit/session_ratings_test.prime`
