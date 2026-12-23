@@ -91,12 +91,9 @@ Lur() {
   [Library mut] library{Library{}}
   [vector<Playlist> mut] playlists{vector<Playlist>()}
   [vector<PlaylistEntry> mut] entries{vector<PlaylistEntry>()}
-  // The playlist shown under the player, and the one playing (their ids).
+  // The playlist shown under the player (its id), and the playing queue / shuffle bag / history.
   [String mut] shown{String{}}
-  [String mut] playingList{String{}}
-  // The playing playlist's tracks in order (library indices), and where in it playback is.
-  [vector<i32> mut] queue{vector<i32>()}
-  [i32 mut] position{-1}
+  [PlaybackQueue mut] pq{PlaybackQueue{}}
   [i32 mut] current{-1}
   // Lur's own ratings (of tracks that are not a Plex server's): the keys, their half stars, and where each key is.
   [vector<String> mut] ratedKeys{vector<String>()}
@@ -145,11 +142,6 @@ Lur() {
   [AudioPlayer mut] audio{AudioPlayer{}}
   [PlaybackState mut] playback{PlaybackState.idle}
   [f64 mut] volume{0.72f64}
-  [bool mut] shuffle{false}
-  [bool mut] repeatOn{false}
-  // Shuffle draws from a bag: every track once before the bag is refilled. Previous walks back the history.
-  [vector<i32> mut] bag{vector<i32>()}
-  [vector<i32> mut] history{vector<i32>()}
 
   [bool mut] libOpen{true}
   [f64 mut] openHeight{900.0f64}
@@ -286,7 +278,7 @@ Lur() {
 
   [bool effects(heap_alloc)]
   shownIsPlaying() {
-    return(this.shown.count() > 0 && this.shown.view().equals(this.playingList.view()))
+    return(this.shown.count() > 0 && this.pq.isPlayingList(this.shown.view()))
   }
 
   [bool effects(heap_alloc)]
@@ -430,26 +422,11 @@ Lur() {
   // After the shown playlist's entries changed: the queue follows when it is the playing one.
   [mut effects(heap_alloc)]
   refreshQueue() {
-    if(this.playingList.count() == 0) {
+    if(this.pq.playingList.count() == 0) {
       return()
     }
-    this.queue = this.flatTracks(this.playingList.view())
-    this.bag = vector<i32>()
-    // The place it had, if the playing track is still there (a playlist may hold a track twice), else its first.
-    [mut] at{-1}
-    if(this.position >= 0 && this.position < this.queue.count() && this.queue[this.position] == this.current) {
-      at = this.position
-    }
-    for([i32 mut] i{0}; i < this.queue.count() && at < 0; ++i) {
-      if(this.queue[i] == this.current) {
-        at = i
-      }
-    }
-    if(at < 0 && this.current < 0 && this.resumeKey.count() > 0) {
-      // The last run's track is not in the library yet: its place is kept for it.
-      return()
-    }
-    this.position = at
+    [bool] keepWhenMissing{this.current < 0 && this.resumeKey.count() > 0}
+    this.pq.adjustAfterQueueChange(this.flatTracks(this.pq.playingList.view()), this.current, keepWhenMissing)
   }
 
   [mut effects(heap_alloc)]
@@ -548,10 +525,8 @@ Lur() {
       }
     }
     this.playlists = keptLists
-    if(this.playingList.view().equals(id.view())) {
-      this.playingList = String{}
-      this.queue = vector<i32>()
-      this.position = -1
+    if(this.pq.playingList.view().equals(id.view())) {
+      this.pq.clear()
     }
     this.shown = String{}
     if(this.playlists.count() > 0) {
@@ -581,19 +556,13 @@ Lur() {
   // Plays position `at` of the playlist `id`.
   [mut effects(heap_alloc)]
   playAt([String copy] id, [i32] at) {
-    if(!this.playingList.view().equals(id.view())) {
-      this.playingList = id
-      this.history = vector<i32>()
-    }
-    this.queue = this.flatTracks(id.view())
-    if(at < 0 || at >= this.queue.count()) {
+    [vector<i32>] tracks{this.flatTracks(id.view())}
+    if(!this.pq.selectTrack(id, tracks, at)) {
       return()
     }
-    this.bag = vector<i32>()
-    this.position = at
     // A track picked by hand starts at its start, also the one the last run left.
     this.resumeSeconds = 0.0f64
-    this.startTrack(this.queue[at])
+    this.startTrack(this.pq.queue[at])
     this.follow = true
   }
 
@@ -705,87 +674,25 @@ Lur() {
     }
   }
 
-  // The next position: in order, or drawn from the shuffle bag. -1 at the end of the playlist without repeat.
-  [i32 mut effects(heap_alloc)]
-  nextPosition() {
-    [i32] count{this.queue.count()}
-    if(count == 0) {
-      return(-1)
-    }
-    if(this.shuffle) {
-      if(this.bag.count() == 0) {
-        if(this.history.count() > 0 && !this.repeatOn) {
-          // A full round: the bag refills only with repeat on, else the round is over.
-          [mut] played{0}
-          for([i32 mut] i{0}; i < count; ++i) {
-            if(this.historyHas(i)) {
-              played = played + 1
-            }
-          }
-          if(played >= count) {
-            return(-1)
-          }
-        }
-        for([i32 mut] i{0}; i < count; ++i) {
-          if(i != this.position) {
-            this.bag.push(i)
-          }
-        }
-        if(this.bag.count() == 0) {
-          this.bag.push(0)
-        }
-      }
-      [i32] pick{random_below(this.bag.count(), this.now + convert<f64>(this.history.count()) * 7.3f64)}
-      [i32] chosen{this.bag[pick]}
-      [vector<i32> mut] kept{vector<i32>()}
-      for([i32 mut] i{0}; i < this.bag.count(); ++i) {
-        if(i != pick) {
-          kept.push(this.bag[i])
-        }
-      }
-      this.bag = kept
-      return(chosen)
-    }
-    if(this.position + 1 < count) {
-      return(this.position + 1)
-    }
-    if(this.repeatOn) {
-      return(0)
-    }
-    return(-1)
-  }
-
-  [bool effects(none)]
-  historyHas([i32] position) {
-    [mut] found{false}
-    for([i32 mut] i{0}; i < this.history.count(); ++i) {
-      if(this.history[i] == position) {
-        found = true
-      }
-    }
-    return(found)
-  }
-
   [mut effects(heap_alloc)]
   nextPressed() {
-    if(this.queue.count() == 0) {
+    if(this.pq.count() == 0) {
       return()
     }
-    [i32] next{this.nextPosition()}
+    [i32] next{this.pq.nextPositionWithSeed(this.now)}
     if(next < 0) {
       this.audio.stop()
       this.playback = PlaybackState.ended
       return()
     }
-    this.history.push(this.position)
-    this.position = next
-    this.startTrack(this.queue[next])
+    this.pq.recordAdvance(next)
+    this.startTrack(this.pq.queue[next])
     this.follow = true
   }
 
   [mut effects(heap_alloc)]
   previousPressed() {
-    if(this.queue.count() == 0) {
+    if(this.pq.count() == 0) {
       return()
     }
     // A few seconds in, Previous starts the track again.
@@ -793,26 +700,12 @@ Lur() {
       this.seekTo(0.0f64)
       return()
     }
-    [mut] previous{-1}
-    if(this.shuffle && this.history.count() > 0) {
-      previous = this.history[this.history.count() - 1]
-      this.history.pop()
-      this.bag.push(this.position)
-    } else {
-      if(this.position > 0) {
-        previous = this.position - 1
-      } else {
-        if(this.repeatOn) {
-          previous = this.queue.count() - 1
-        }
-      }
-    }
+    [i32] previous{this.pq.previousPosition()}
     if(previous < 0) {
       this.seekTo(0.0f64)
       return()
     }
-    this.position = previous
-    this.startTrack(this.queue[previous])
+    this.startTrack(this.pq.queue[previous])
     this.follow = true
   }
 
@@ -1319,8 +1212,8 @@ Lur() {
       if(track.bitrate > 0) {
         bitrate = grouped_number(track.bitrate) + stringFrom(" kbps")
       }
-      if(this.queue.count() > 0 && this.position >= 0) {
-        position = two_digits(this.position + 1) + stringFrom("/") + two_digits(this.queue.count())
+      if(this.pq.count() > 0 && this.pq.position >= 0) {
+        position = two_digits(this.pq.position + 1) + stringFrom("/") + two_digits(this.pq.count())
       }
       direct = !track.transcode
       if(direct) {
@@ -1545,8 +1438,8 @@ Lur() {
     }
     [f64 mut] right{538.0f64}
     right = this.drawToggle(right, y + 6.0f64, stringFrom("PLAYLIST"), this.libOpen, HitKind.playlistToggle, 0)
-    right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("REPEAT"), this.repeatOn, HitKind.repeatToggle, 0)
-    right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("SHUFFLE"), this.shuffle, HitKind.shuffle, 0)
+    right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("REPEAT"), this.pq.repeatOn, HitKind.repeatToggle, 0)
+    right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("SHUFFLE"), this.pq.shuffle, HitKind.shuffle, 0)
     // The stars sit in the middle of what is left between the buttons and the toggles.
     this.drawRating((220.0f64 + right) / 2.0f64, y + 17.0f64)
   }
@@ -1843,12 +1736,12 @@ Lur() {
   // The row of the playing track (or the album row holding it) in the shown playlist, -1 when it is not shown.
   [i32 effects(heap_alloc)]
   playingRow() {
-    if(!this.shownIsPlaying() || this.position < 0) {
+    if(!this.shownIsPlaying() || this.pq.position < 0) {
       return(-1)
     }
     [mut] found{-1}
     for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      if(!this.rows[r].isAlbum && this.rows[r].flat == this.position) {
+      if(!this.rows[r].isAlbum && this.rows[r].flat == this.pq.position) {
         found = r
       }
     }
@@ -1856,7 +1749,7 @@ Lur() {
       for([i32 mut] r{0}; r < this.rows.count(); ++r) {
         if(this.rows[r].isAlbum) {
           [i32] count{this.library.albums[this.rows[r].album].count}
-          if(this.position >= this.rows[r].flat && this.position < this.rows[r].flat + count) {
+          if(this.pq.position >= this.rows[r].flat && this.pq.position < this.rows[r].flat + count) {
             found = r
           }
         }
@@ -1877,7 +1770,7 @@ Lur() {
     for([i32 mut] r{0}; r < this.rows.count(); ++r) {
       if(this.rows[r].isAlbum) {
         [i32] count{this.library.albums[this.rows[r].album].count}
-        if(this.position >= this.rows[r].flat && this.position < this.rows[r].flat + count &&
+        if(this.pq.position >= this.rows[r].flat && this.pq.position < this.rows[r].flat + count &&
            !this.isOpen(this.albumRowKey(this.rows[r].entry))) {
           this.setOpen(this.albumRowKey(this.rows[r].entry), true)
           this.buildRows()
@@ -2965,7 +2858,7 @@ Lur() {
   drawPickerCard([i32] i, [f64] x, [f64] y, [f64] width, [f64] height) {
     [Painter] p{this.paint}
     [bool] shownHere{this.playlists[i].id.view().equals(this.shown.view())}
-    [bool] playing{this.playlists[i].id.view().equals(this.playingList.view())}
+    [bool] playing{this.playlists[i].id.view().equals(this.pq.playingList.view())}
     [u64 mut] back{0x15171cffu64}
     [u64 mut] edge{0x2a2d33ffu64}
     if(shownHere) {
@@ -3065,8 +2958,8 @@ Lur() {
     }
     if(hit.kind == HitKind.art) {
       this.follow = true
-      if(this.playingList.count() > 0) {
-        this.shown = this.playingList
+      if(this.pq.playingList.count() > 0) {
+        this.shown = this.pq.playingList
       }
     }
     if(hit.kind == HitKind.vizPrevious) {
@@ -3232,12 +3125,11 @@ Lur() {
         this.setRating(this.current, halves)
       }
       if(released == HitKind.shuffle) {
-        this.shuffle = !this.shuffle
-        this.bag = vector<i32>()
+        this.pq.toggleShuffle()
         this.dirty = true
       }
       if(released == HitKind.repeatToggle) {
-        this.repeatOn = !this.repeatOn
+        this.pq.toggleRepeat()
         this.dirty = true
       }
       if(released == HitKind.playlistToggle) {
@@ -3831,7 +3723,7 @@ Lur() {
         this.ensureTimer()
       }
     }
-    if(this.playingList.count() > 0) {
+    if(this.pq.playingList.count() > 0) {
       this.refreshQueue()
     }
   }
@@ -4307,7 +4199,7 @@ Lur() {
     } else {
       this.playlists[at].loaded = true
     }
-    if(this.playingList.view().equals(id.view())) {
+    if(this.pq.playingList.view().equals(id.view())) {
       this.refreshQueue()
     }
   }
@@ -4929,8 +4821,8 @@ Lur() {
   [mut effects(heap_alloc)]
   savePreferences() {
     ps_ui_pref_set_int("volume", convert<i32>(this.volume * 100.0f64 + 0.5f64))
-    ps_ui_pref_set_bool("shuffle", this.shuffle)
-    ps_ui_pref_set_bool("repeat", this.repeatOn)
+    ps_ui_pref_set_bool("shuffle", this.pq.shuffle)
+    ps_ui_pref_set_bool("repeat", this.pq.repeatOn)
     ps_ui_pref_set_bool("playlistOpen", this.libOpen)
     ps_ui_pref_set_int("openHeight", convert<i32>(this.openHeight))
     ps_ui_pref_set_int("sourcesHeight", convert<i32>(this.navHeight))
@@ -4985,9 +4877,9 @@ Lur() {
   [String effects(heap_alloc)]
   sessionText([bool] exact) {
     [mut] out{stringFrom("playing\t")}
-    out = out + one_line(this.playingList.view())
+    out = out + one_line(this.pq.playingList.view())
     out.append("\t")
-    out = out + stringFromI32(this.position)
+    out = out + stringFromI32(this.pq.position)
     out.append("\t")
     [mut] key{own(this.resumeKey)}
     [mut] seconds{this.resumeSeconds}
@@ -5075,13 +4967,13 @@ Lur() {
       [StringView] line{view.lineAt(n)}
       [StringView] kind{line.splitPart(stringFrom("\t").view(), 0)}
       if(kind.equalsText("playing")) {
-        this.playingList = line.splitPart(stringFrom("\t").view(), 1).toOwned()
-        this.position = tab_number(line, 2)
+        this.pq.playingList = line.splitPart(stringFrom("\t").view(), 1).toOwned()
+        this.pq.position = tab_number(line, 2)
         this.resumeSeconds = convert<f64>(tab_number(line, 3)) / 1000.0f64
         this.resumeKey = line.splitPart(stringFrom("\t").view(), 4).toOwned()
         if(this.resumeKey.count() == 0) {
-          this.playingList = String{}
-          this.position = -1
+          this.pq.playingList = String{}
+          this.pq.position = -1
           this.resumeSeconds = 0.0f64
         }
       }
@@ -5122,8 +5014,8 @@ Lur() {
   [mut effects(heap_alloc)]
   loadPreferences() {
     this.volume = convert<f64>(ps_ui_pref_get_int("volume", 72)) / 100.0f64
-    this.shuffle = ps_ui_pref_get_bool("shuffle", false)
-    this.repeatOn = ps_ui_pref_get_bool("repeat", false)
+    this.pq.shuffle = ps_ui_pref_get_bool("shuffle", false)
+    this.pq.repeatOn = ps_ui_pref_get_bool("repeat", false)
     this.libOpen = ps_ui_pref_get_bool("playlistOpen", true)
     this.openHeight = most(560.0f64, convert<f64>(ps_ui_pref_get_int("openHeight", 900)))
     this.navHeight = convert<f64>(ps_ui_pref_get_int("sourcesHeight", 230))
@@ -5371,12 +5263,11 @@ Lur() {
       this.stopPressed()
     }
     if(command == CommandId.toggleShuffle) {
-      this.shuffle = !this.shuffle
-      this.bag = vector<i32>()
+      this.pq.toggleShuffle()
       this.dirty = true
     }
     if(command == CommandId.toggleRepeat) {
-      this.repeatOn = !this.repeatOn
+      this.pq.toggleRepeat()
       this.dirty = true
     }
     if(command == CommandId.togglePlaylist) {
@@ -6368,19 +6259,4 @@ khz_text([i32] rate) {
   }
   out.append(" kHz")
   return(out)
-}
-
-// A number in [0, count) from a seed (shuffle draws; repeatable enough for a bag).
-[i32 effects(none)]
-random_below([i32] count, [f64] seed) {
-  [f64] x{sine(seed * 12.9898f64 + 78.233f64) * 43758.5453f64}
-  [f64] unit{x - round_down(x)}
-  [mut] pick{convert<i32>(unit * convert<f64>(count))}
-  if(pick >= count) {
-    pick = count - 1
-  }
-  if(pick < 0) {
-    pick = 0
-  }
-  return(pick)
 }

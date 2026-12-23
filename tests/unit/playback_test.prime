@@ -1,0 +1,246 @@
+// Unit tests for src/domain/playback.prime.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/test/*
+import<"../../src/domain/playback.prime">
+
+[vector<i32> effects(heap_alloc)]
+make_tracks([i32] count) {
+  [vector<i32> mut] tracks{vector<i32>()}
+  for([i32 mut] i{0}; i < count; ++i) {
+    tracks.push(i * 10 + 1)
+  }
+  return(tracks)
+}
+
+[effects(heap_alloc)]
+check_shuffle_cycle_no_repeat([i32] size, [f64] seed, [i32] start) {
+  [PlaybackQueue mut] pq{PlaybackQueue{}}
+  [vector<i32>] tracks{make_tracks(size)}
+  check(pq.selectTrack(stringFrom("pl1"), tracks, start))
+  pq.shuffle = true
+  pq.repeatOn = false
+
+  [vector<i32> mut] seen{vector<i32>()}
+  for([i32 mut] i{0}; i < size; ++i) {
+    seen.push(0)
+  }
+  seen[start] = 1
+  [mut] visited{1}
+
+  for([i32 mut] step{0}; step < size - 1; ++step) {
+    [i32] next{pq.nextPositionWithSeed(seed)}
+    check(next >= 0)
+    check(next < size)
+    check(seen[next] == 0)
+    seen[next] = 1
+    visited = visited + 1
+    pq.recordAdvance(next)
+  }
+  check(visited == size)
+  // After the full cycle with repeat off, playback stops.
+  check(pq.nextPositionWithSeed(seed) == -1)
+}
+
+[effects(heap_alloc)]
+check_shuffle_cycle_with_repeat([i32] size, [f64] seed, [i32] start) {
+  [PlaybackQueue mut] pq{PlaybackQueue{}}
+  [vector<i32>] tracks{make_tracks(size)}
+  check(pq.selectTrack(stringFrom("pl1"), tracks, start))
+  pq.shuffle = true
+  pq.repeatOn = true
+
+  [vector<i32> mut] seen{vector<i32>()}
+  for([i32 mut] i{0}; i < size; ++i) {
+    seen.push(0)
+  }
+  seen[start] = 1
+
+  for([i32 mut] step{0}; step < size - 1; ++step) {
+    [i32] next{pq.nextPositionWithSeed(seed)}
+    check(next >= 0)
+    check(next < size)
+    check(seen[next] == 0)
+    seen[next] = 1
+    pq.recordAdvance(next)
+  }
+
+  // With repeat on, the bag refills after the full cycle.
+  [i32] afterCycle{pq.nextPositionWithSeed(seed)}
+  check(afterCycle >= 0)
+  check(afterCycle < size)
+  if(size > 1) {
+    check(afterCycle != pq.position)
+  }
+}
+
+[test void effects(heap_alloc)]
+test_shuffle_bag_invariants_no_repeat() {
+  [vector<i32> mut] sizes{vector<i32>()}
+  sizes.push(1)
+  sizes.push(2)
+  sizes.push(5)
+  sizes.push(12)
+
+  for([i32 mut] si{0}; si < sizes.count(); ++si) {
+    [i32] size{sizes[si]}
+    for([i32 mut] s{0}; s < 8; ++s) {
+      [f64] seed{convert<f64>(s) * 13.7f64 + 1.25f64}
+      [i32] start{s - (s / size) * size}
+      check_shuffle_cycle_no_repeat(size, seed, start)
+    }
+  }
+}
+
+[test void effects(heap_alloc)]
+test_shuffle_bag_invariants_repeat() {
+  [vector<i32> mut] sizes{vector<i32>()}
+  sizes.push(1)
+  sizes.push(2)
+  sizes.push(5)
+  sizes.push(12)
+
+  for([i32 mut] si{0}; si < sizes.count(); ++si) {
+    [i32] size{sizes[si]}
+    for([i32 mut] s{0}; s < 6; ++s) {
+      [f64] seed{convert<f64>(s) * 19.3f64 + 0.5f64}
+      [i32] start{s - (s / size) * size}
+      check_shuffle_cycle_with_repeat(size, seed, start)
+    }
+  }
+}
+
+[test void effects(heap_alloc)]
+test_random_below_bounds() {
+  check(random_below(0, 1.0f64) == 0)
+  check(random_below(-3, 1.0f64) == 0)
+  for([i32 mut] s{0}; s < 25; ++s) {
+    [i32] r{random_below(7, convert<f64>(s) * 3.14f64)}
+    check(r >= 0)
+    check(r < 7)
+  }
+}
+
+[test void effects(heap_alloc)]
+test_sequential_repeat_on_and_off() {
+  [PlaybackQueue mut] pq{PlaybackQueue{}}
+  check(pq.nextPosition() == -1)
+  check(pq.previousPosition() == -1)
+
+  [vector<i32>] tracks{make_tracks(3)}
+  check(pq.selectTrack(stringFrom("seq"), tracks, 0))
+  check(pq.currentTrack() == 1)
+
+  // Repeat off: advances 0 -> 1 -> 2 -> -1.
+  check(pq.nextPosition() == 1)
+  pq.recordAdvance(1)
+  check(pq.nextPosition() == 2)
+  pq.recordAdvance(2)
+  check(pq.nextPosition() == -1)
+
+  // Repeat off: previous walks back 2 -> 1 -> 0 -> -1.
+  check(pq.previousPosition() == 1)
+  check(pq.previousPosition() == 0)
+  check(pq.previousPosition() == -1)
+  check(pq.position == 0)
+
+  // Repeat on: wraps both directions.
+  pq.toggleRepeat()
+  check(pq.repeatOn)
+  check(pq.previousPosition() == 2)
+  check(pq.position == 2)
+  check(pq.nextPosition() == 0)
+  pq.recordAdvance(0)
+  check(pq.currentTrack() == 1)
+}
+
+[test void effects(heap_alloc)]
+test_previous_walks_shuffle_history() {
+  [PlaybackQueue mut] pq{PlaybackQueue{}}
+  [vector<i32>] tracks{make_tracks(5)}
+  check(pq.selectTrack(stringFrom("shuf"), tracks, 2))
+  pq.toggleShuffle()
+  check(pq.shuffle)
+
+  [i32] first{pq.nextPositionWithSeed(4.0f64)}
+  check(first >= 0 && first < 5 && first != 2)
+  pq.recordAdvance(first)
+
+  [i32] second{pq.nextPositionWithSeed(4.0f64)}
+  check(second >= 0 && second < 5 && second != first && second != 2)
+  pq.recordAdvance(second)
+
+  [i32] bagBeforeBack{pq.bag.count()}
+  check(pq.previousPosition() == first)
+  check(pq.position == first)
+  check(pq.bag.count() == bagBeforeBack + 1)
+
+  check(pq.previousPosition() == 2)
+  check(pq.position == 2)
+  check(pq.history.count() == 0)
+
+  // With history empty and repeat off, stepping past start is safe and returns -1.
+  // Note: shuffle with empty history falls back to sequential previous (2 -> 1).
+  check(pq.previousPosition() == 1)
+  check(pq.previousPosition() == 0)
+  check(pq.previousPosition() == -1)
+  check(pq.position == 0)
+}
+
+[test void effects(heap_alloc)]
+test_history_has_and_queue_replacement() {
+  [PlaybackQueue mut] pq{PlaybackQueue{}}
+  [vector<i32>] tracks{make_tracks(4)}
+  check(!pq.selectTrack(stringFrom("p1"), tracks, -1))
+  check(!pq.selectTrack(stringFrom("p1"), tracks, 4))
+  check(pq.selectTrack(stringFrom("p1"), tracks, 1))
+  check(pq.isPlayingList(stringFrom("p1").view()))
+  check(!pq.isPlayingList(stringFrom("p2").view()))
+
+  pq.recordAdvance(3)
+  check(pq.historyHas(1))
+  check(!pq.historyHas(2))
+
+  // Switching playlists clears history.
+  check(pq.selectTrack(stringFrom("p2"), tracks, 0))
+  check(!pq.historyHas(1))
+  check(pq.history.count() == 0)
+
+  // adjustAfterQueueChange keeps duplicate track at current position when still present.
+  [vector<i32> mut] dup{vector<i32>()}
+  dup.push(100)
+  dup.push(200)
+  dup.push(100)
+  dup.push(300)
+  pq.position = 2
+  pq.adjustAfterQueueChange(dup, 100, false)
+  check(pq.position == 2)
+
+  // Falls back to first occurrence if moved.
+  [vector<i32> mut] moved{vector<i32>()}
+  moved.push(300)
+  moved.push(100)
+  moved.push(200)
+  pq.adjustAfterQueueChange(moved, 100, false)
+  check(pq.position == 1)
+
+  // keepPositionWhenMissing preserves position for pending resumed track.
+  pq.position = 2
+  pq.adjustAfterQueueChange(moved, 999, true)
+  check(pq.position == 2)
+
+  // Otherwise sets position to -1 when missing.
+  pq.adjustAfterQueueChange(moved, 999, false)
+  check(pq.position == -1)
+
+  // clear resets all fields.
+  pq.clear()
+  check(pq.count() == 0)
+  check(pq.position == -1)
+  check(pq.playingList.count() == 0)
+  check(pq.history.count() == 0)
+  check(pq.bag.count() == 0)
+}

@@ -1,0 +1,258 @@
+// Playback queue state and pure sequencing logic: ordered queue, shuffle bag (every track played once before
+// refill), repeat mode, and back history. Kept independent of UI and audio backends so it can be unit tested directly.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+
+// A number in [0, count) from a seed (shuffle draws; repeatable enough for a bag).
+[i32 effects(none)]
+random_below([i32] count, [f64] seed) {
+  if(count <= 0) {
+    return(0)
+  }
+  [f64] x{sin(seed * 12.9898f64 + 78.233f64) * 43758.5453f64}
+  [f64] unit{x - floor(x)}
+  [mut] pick{convert<i32>(unit * convert<f64>(count))}
+  if(pick >= count) {
+    pick = count - 1
+  }
+  if(pick < 0) {
+    pick = 0
+  }
+  return(pick)
+}
+
+[struct]
+PlaybackQueue {
+  // The playing playlist's id, its tracks in order (library indices), and where in it playback is.
+  [String mut] playingList{String{}}
+  [vector<i32> mut] queue{vector<i32>()}
+  [i32 mut] position{-1}
+  [bool mut] shuffle{false}
+  [bool mut] repeatOn{false}
+  // Shuffle draws from a bag: every track once before the bag is refilled. Previous walks back the history.
+  [vector<i32> mut] bag{vector<i32>()}
+  [vector<i32> mut] history{vector<i32>()}
+
+  [i32 effects(none)]
+  count() {
+    return(this.queue.count())
+  }
+
+  [bool effects(none)]
+  isPlayingList([StringView] id) {
+    return(this.playingList.count() > 0 && this.playingList.view().equals(id))
+  }
+
+  [i32 effects(none)]
+  currentTrack() {
+    if(this.position < 0 || this.position >= this.queue.count()) {
+      return(-1)
+    }
+    return(this.queue[this.position])
+  }
+
+  [mut effects(heap_alloc)]
+  resetBag() {
+    this.bag = vector<i32>()
+  }
+
+  [mut effects(heap_alloc)]
+  clearHistory() {
+    this.history = vector<i32>()
+  }
+
+  [mut effects(heap_alloc)]
+  clear() {
+    this.playingList = String{}
+    this.queue = vector<i32>()
+    this.position = -1
+    this.bag = vector<i32>()
+    this.history = vector<i32>()
+  }
+
+  [mut effects(heap_alloc)]
+  setQueue([vector<i32> copy] tracks) {
+    this.queue = tracks
+    this.bag = vector<i32>()
+  }
+
+  [mut effects(heap_alloc)]
+  toggleShuffle() {
+    this.shuffle = !this.shuffle
+    this.bag = vector<i32>()
+  }
+
+  [mut effects(heap_alloc)]
+  toggleRepeat() {
+    this.repeatOn = !this.repeatOn
+  }
+
+  // Selects position `at` of playlist `id` with its flattened `tracks`. Clears history when switching playlists.
+  // Returns false when `at` is out of range.
+  [bool mut effects(heap_alloc)]
+  selectTrack([String copy] id, [vector<i32> copy] tracks, [i32] at) {
+    if(!this.playingList.view().equals(id.view())) {
+      this.playingList = id
+      this.history = vector<i32>()
+    }
+    this.queue = tracks
+    if(at < 0 || at >= this.queue.count()) {
+      return(false)
+    }
+    this.bag = vector<i32>()
+    this.position = at
+    return(true)
+  }
+
+  // Updates the queue after playlist entries changed while keeping `position` pointed at `currentTrack` when found.
+  // If `keepPositionWhenMissing` is true and `currentTrack` is not in the queue, `this.position` is left intact
+  // (e.g., while a resumed session track is still loading into the library).
+  [mut effects(heap_alloc)]
+  adjustAfterQueueChange([vector<i32> copy] tracks, [i32] currentTrack, [bool] keepPositionWhenMissing) {
+    this.queue = tracks
+    this.bag = vector<i32>()
+    // The place it had, if the playing track is still there (a playlist may hold a track twice), else its first.
+    [mut] at{-1}
+    if(this.position >= 0 && this.position < this.queue.count() && this.queue[this.position] == currentTrack) {
+      at = this.position
+    }
+    for([i32 mut] i{0}; i < this.queue.count() && at < 0; ++i) {
+      if(this.queue[i] == currentTrack) {
+        at = i
+      }
+    }
+    if(at < 0 && keepPositionWhenMissing) {
+      return()
+    }
+    this.position = at
+  }
+
+  [bool effects(none)]
+  historyHas([i32] pos) {
+    [mut] found{false}
+    for([i32 mut] i{0}; i < this.history.count(); ++i) {
+      if(this.history[i] == pos) {
+        found = true
+      }
+    }
+    return(found)
+  }
+
+  [bool effects(none)]
+  roundComplete() {
+    [i32] count{this.queue.count()}
+    if(count == 0) {
+      return(true)
+    }
+    [mut] played{0}
+    for([i32 mut] i{0}; i < count; ++i) {
+      if(i == this.position || this.historyHas(i)) {
+        played = played + 1
+      }
+    }
+    return(played >= count)
+  }
+
+  [mut effects(heap_alloc)]
+  refillBag() {
+    this.bag = vector<i32>()
+    [i32] count{this.queue.count()}
+    if(count == 0) {
+      return()
+    }
+    for([i32 mut] i{0}; i < count; ++i) {
+      if(i != this.position) {
+        this.bag.push(i)
+      }
+    }
+    if(this.bag.count() == 0) {
+      this.bag.push(0)
+    }
+  }
+
+  // The next position: in order, or drawn from the shuffle bag using `seed`. -1 at the end of the playlist without
+  // repeat. Does not advance `this.position` or `this.history`; call `recordAdvance(next)` to commit the move.
+  [i32 mut effects(heap_alloc)]
+  nextPositionWithSeed([f64] seed) {
+    [i32] count{this.queue.count()}
+    if(count == 0) {
+      return(-1)
+    }
+    if(this.shuffle) {
+      if(this.bag.count() == 0) {
+        if(!this.repeatOn && (this.history.count() > 0 || this.position >= 0) && this.roundComplete()) {
+          // A full round: the bag refills only with repeat on, else the round is over.
+          return(-1)
+        }
+        this.refillBag()
+      }
+      [i32] pick{random_below(this.bag.count(), seed + convert<f64>(this.history.count()) * 7.3f64)}
+      [i32] chosen{this.bag[pick]}
+      [vector<i32> mut] kept{vector<i32>()}
+      for([i32 mut] i{0}; i < this.bag.count(); ++i) {
+        if(i != pick) {
+          kept.push(this.bag[i])
+        }
+      }
+      this.bag = kept
+      return(chosen)
+    }
+    if(this.position + 1 < count) {
+      return(this.position + 1)
+    }
+    if(this.repeatOn) {
+      return(0)
+    }
+    return(-1)
+  }
+
+  [i32 mut effects(heap_alloc)]
+  nextPosition() {
+    return(this.nextPositionWithSeed(0.0f64))
+  }
+
+  // Records advancing from the current position to `next`.
+  [mut effects(heap_alloc)]
+  recordAdvance([i32] next) {
+    if(this.position >= 0) {
+      this.history.push(this.position)
+    }
+    this.position = next
+  }
+
+  // Steps back to the previous position: walks back the shuffle history when shuffling, else steps sequentially
+  // (wrapping to the end when repeat is on). Returns -1 when there is no previous track to move to.
+  [i32 mut effects(heap_alloc)]
+  previousPosition() {
+    [i32] count{this.queue.count()}
+    if(count == 0) {
+      return(-1)
+    }
+    [mut] previous{-1}
+    if(this.shuffle && this.history.count() > 0) {
+      previous = this.history[this.history.count() - 1]
+      this.history.pop()
+      if(this.position >= 0) {
+        this.bag.push(this.position)
+      }
+      if(previous < 0 || previous >= count) {
+        return(-1)
+      }
+    } else {
+      if(this.position > 0) {
+        previous = this.position - 1
+      } else {
+        if(this.repeatOn) {
+          previous = count - 1
+        }
+      }
+    }
+    if(previous >= 0) {
+      this.position = previous
+    }
+    return(previous)
+  }
+}

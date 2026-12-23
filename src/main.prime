@@ -19,6 +19,7 @@ import<"./ui_types.prime">
 import<"./sources/plex_auth.prime">
 import<"./ui/settings_view.prime">
 import<"./ui/seekbar_view.prime">
+import<"./domain/playback.prime">
 import<"./app.prime">
 
 // The menu bar: the application menu with Settings, Playlist and Controls menus, and the window menu. The items send
