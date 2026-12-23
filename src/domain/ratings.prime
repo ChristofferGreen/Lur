@@ -1,0 +1,100 @@
+// Local track ratings store and TSV persistence helpers.
+// Kept independent of UI backends so it can be unit tested directly.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+
+// Replaces tabs and line breaks with spaces so a field stays on one TSV line.
+[String effects(heap_alloc)]
+ratings_one_line([StringView] text) {
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < text.count(); ++i) {
+    [i32] byte{convert<i32>(text.byteAt(i))}
+    if(byte == 9 || byte == 10 || byte == 13) {
+      out.append(" ")
+    } else {
+      out.pushByte(text.byteAt(i))
+    }
+  }
+  return(out)
+}
+
+[struct]
+RatingsStore() {
+  // Lur's own ratings (of tracks that are not a Plex server's): the keys, their half stars, and where each key is.
+  [vector<String> mut] keys{vector<String>()}
+  [vector<i32> mut] values{vector<i32>()}
+  [StringMap<i32> mut] indexMap{StringMap<i32>{}}
+
+  // Returns the stored half-star rating for `key`, or 0 when not rated.
+  [i32 effects(heap_alloc)]
+  get([StringView] key) {
+    [i32] at{this.indexMap.getOr(key, -1)}
+    if(at < 0) {
+      return(0)
+    }
+    return(this.values[at])
+  }
+
+  // Stores a rating in half stars clamped to [0, 10]. Setting 0 clears the rating (omitted from TSV output).
+  [mut effects(heap_alloc)]
+  set([String copy] key, [i32] halfStars) {
+    if(key.count() == 0) {
+      return()
+    }
+    [mut] clamped{halfStars}
+    if(clamped < 0) {
+      clamped = 0
+    }
+    if(clamped > 10) {
+      clamped = 10
+    }
+    [i32] at{this.indexMap.getOr(key.view(), -1)}
+    if(at >= 0) {
+      this.values[at] = clamped
+    } else {
+      if(clamped > 0) {
+        this.indexMap.insert(key.view(), this.keys.count())
+        this.values.push(clamped)
+        this.keys.push(key)
+      }
+    }
+  }
+
+  // Parses ratings.tsv lines ("<halfStars>\t<key>"), ignoring empty, malformed, out-of-range, or duplicate keys.
+  [mut effects(heap_alloc)]
+  parseTsv([StringView] text) {
+    [String] tab{stringFrom("\t")}
+    [i32] lines{text.lineCount()}
+    for([i32 mut] n{0}; n < lines; ++n) {
+      [StringView] line{text.lineAt(n)}
+      [i32] sep{line.indexOf(tab.view())}
+      if(sep > 0 && sep + 1 < line.count()) {
+        [i32] halves{convert<i32>(line.slice(0, sep).trim().parseI64Or(0))}
+        [String] key{line.slice(sep + 1, line.count()).toOwned()}
+        if(halves >= 1 && halves <= 10 && key.count() > 0 && this.indexMap.getOr(key.view(), -1) < 0) {
+          this.indexMap.insert(key.view(), this.keys.count())
+          this.values.push(halves)
+          this.keys.push(key)
+        }
+      }
+    }
+  }
+
+  // Formats ratings as TSV lines: "<halfStars>\t<key>\n". Tracks cleared to 0 have no line.
+  [String effects(heap_alloc)]
+  formatTsv() {
+    [mut] out{String{}}
+    for([i32 mut] i{0}; i < this.keys.count(); ++i) {
+      if(this.values[i] > 0) {
+        out = out + stringFromI32(this.values[i])
+        out.append("\t")
+        out = out + ratings_one_line(this.keys[i].view())
+        out.append("\n")
+      }
+    }
+    return(out)
+  }
+}

@@ -1,0 +1,247 @@
+// Pure TSV formatting and parsing for playlists.tsv and session.tsv.
+// Kept independent of UI backends so it can be unit tested directly.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+
+// Replaces tabs and line breaks with spaces so a field stays on one TSV line.
+[String effects(heap_alloc)]
+tsv_one_line([StringView] text) {
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < text.count(); ++i) {
+    [i32] byte{convert<i32>(text.byteAt(i))}
+    if(byte == 9 || byte == 10 || byte == 13) {
+      out.append(" ")
+    } else {
+      out.pushByte(text.byteAt(i))
+    }
+  }
+  return(out)
+}
+
+// Parses tab-separated field `index` as an i32, returning 0 if missing or non-numeric.
+[i32 effects(heap_alloc)]
+tsv_tab_number([StringView] line, [i32] index) {
+  return(convert<i32>(line.splitPart(stringFrom("\t").view(), index).trim().parseI64Or(0)))
+}
+
+// 1 for true, 0 for false: how a switch is written to a TSV file.
+[i32 effects(none)]
+tsv_flag_number([bool] flag) {
+  if(flag) {
+    return(1)
+  }
+  return(0)
+}
+
+[bool effects(none)]
+has_local_playlist([vector<Playlist>] playlists, [StringView] id) {
+  for([i32 mut] i{0}; i < playlists.count(); ++i) {
+    if(playlists[i].source == SourceKind.local && playlists[i].id.view().equals(id)) {
+      return(true)
+    }
+  }
+  return(false)
+}
+
+// Formats Lur's own playlists and their entries:
+//   "P\t<id>\t<name>"
+//   "E\t<playlist>\t<A|T>\t<key>"
+[String effects(heap_alloc)]
+format_playlists_tsv([vector<Playlist>] playlists, [vector<PlaylistEntry>] entries) {
+  [mut] out{String{}}
+  for([i32 mut] i{0}; i < playlists.count(); ++i) {
+    if(playlists[i].source == SourceKind.local) {
+      out.append("P\t")
+      out = out + own(playlists[i].id)
+      out.append("\t")
+      out = out + tsv_one_line(playlists[i].name.view())
+      out.append("\n")
+    }
+  }
+  for([i32 mut] e{0}; e < entries.count(); ++e) {
+    if(has_local_playlist(playlists, entries[e].playlist.view())) {
+      out.append("E\t")
+      out = out + own(entries[e].playlist)
+      if(entries[e].isAlbum) {
+        out.append("\tA\t")
+      } else {
+        out.append("\tT\t")
+      }
+      out = out + tsv_one_line(entries[e].ref.view())
+      out.append("\n")
+    }
+  }
+  return(out)
+}
+
+// Parses playlists.tsv lines into `playlists` and `entries`. Empty and malformed lines are ignored.
+[effects(heap_alloc)]
+parse_playlists_tsv([StringView] text, [vector<Playlist> mut] playlists, [vector<PlaylistEntry> mut] entries) {
+  [i32] lines{text.lineCount()}
+  for([i32 mut] n{0}; n < lines; ++n) {
+    [StringView] line{text.lineAt(n)}
+    [StringView] kind{line.splitPart(stringFrom("\t").view(), 0)}
+    if(kind.equalsText("P")) {
+      [String] id{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
+      [String] name{line.splitPart(stringFrom("\t").view(), 2).toOwned()}
+      if(id.count() > 0) {
+        [mut] playlist{Playlist{}}
+        playlist.id = id
+        playlist.name = name
+        playlists.push(playlist)
+      }
+    }
+    if(kind.equalsText("E")) {
+      [String] playlistId{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
+      [String] ref{line.splitPart(stringFrom("\t").view(), 3).toOwned()}
+      if(playlistId.count() > 0 && ref.count() > 0) {
+        [mut] entry{PlaylistEntry{}}
+        entry.playlist = playlistId
+        entry.isAlbum = line.splitPart(stringFrom("\t").view(), 2).equalsText("A")
+        entry.ref = ref
+        entries.push(entry)
+      }
+    }
+  }
+}
+
+[struct]
+SessionSourceState() {
+  [i32 mut] index{0}
+  [bool mut] playlistsOpen{false}
+  [bool mut] albumsOpen{false}
+  [bool mut] artistsOpen{false}
+  [i32 mut] albumFrom{0}
+  [i32 mut] albumTo{0}
+  [i32 mut] artistFrom{0}
+  [i32 mut] artistTo{0}
+}
+
+[struct]
+SessionSnapshot() {
+  [bool mut] hasPlaying{false}
+  [String mut] playingList{String{}}
+  [i32 mut] position{-1}
+  [f64 mut] resumeSeconds{0.0f64}
+  [String mut] resumeKey{String{}}
+  [bool mut] hasList{false}
+  [f64 mut] listScroll{0.0f64}
+  [String mut] listSelection{String{}}
+  [bool mut] hasNav{false}
+  [f64 mut] navScroll{0.0f64}
+  [String mut] navSelection{String{}}
+  [vector<SessionSourceState> mut] sources{vector<SessionSourceState>()}
+  [vector<String> mut] openKeys{vector<String>()}
+}
+
+// Formats a SessionSnapshot as session.tsv:
+//   playing  <playlist id>  <place in it>  <milliseconds into the track>  <track key>
+//   list     <scroll>  <selected row>
+//   nav      <scroll>  <selected item>
+//   source   <code>  <playlists open>  <albums open>  <artists open>  <album range>  <artist range>
+//   open     <key of an open row>
+[String effects(heap_alloc)]
+format_session_tsv([SessionSnapshot] snap) {
+  [mut] out{stringFrom("playing\t")}
+  out = out + tsv_one_line(snap.playingList.view())
+  out.append("\t")
+  out = out + stringFromI32(snap.position)
+  out.append("\t")
+  out = out + stringFromI32(convert<i32>(snap.resumeSeconds * 1000.0f64))
+  out.append("\t")
+  out = out + tsv_one_line(snap.resumeKey.view())
+  out.append("\nlist\t")
+  out = out + stringFromI32(convert<i32>(snap.listScroll))
+  out.append("\t")
+  out = out + tsv_one_line(snap.listSelection.view())
+  out.append("\nnav\t")
+  out = out + stringFromI32(convert<i32>(snap.navScroll))
+  out.append("\t")
+  out = out + tsv_one_line(snap.navSelection.view())
+  out.append("\n")
+  for([i32 mut] s{0}; s < snap.sources.count(); ++s) {
+    out.append("source\t")
+    out = out + stringFromI32(snap.sources[s].index)
+    out.append("\t")
+    out = out + stringFromI32(tsv_flag_number(snap.sources[s].playlistsOpen))
+    out.append("\t")
+    out = out + stringFromI32(tsv_flag_number(snap.sources[s].albumsOpen))
+    out.append("\t")
+    out = out + stringFromI32(tsv_flag_number(snap.sources[s].artistsOpen))
+    out.append("\t")
+    out = out + stringFromI32(snap.sources[s].albumFrom)
+    out.append("\t")
+    out = out + stringFromI32(snap.sources[s].albumTo)
+    out.append("\t")
+    out = out + stringFromI32(snap.sources[s].artistFrom)
+    out.append("\t")
+    out = out + stringFromI32(snap.sources[s].artistTo)
+    out.append("\n")
+  }
+  for([i32 mut] i{0}; i < snap.openKeys.count(); ++i) {
+    out.append("open\t")
+    out = out + tsv_one_line(snap.openKeys[i].view())
+    out.append("\n")
+  }
+  return(out)
+}
+
+// Parses session.tsv into a SessionSnapshot. `shown` is the currently displayed playlist id (only local playlist
+// selections are restored across runs). Unknown, empty, and malformed lines are ignored.
+[SessionSnapshot effects(heap_alloc)]
+parse_session_tsv([StringView] text, [StringView] shown) {
+  [SessionSnapshot mut] snap{SessionSnapshot{}}
+  [i32] lines{text.lineCount()}
+  for([i32 mut] n{0}; n < lines; ++n) {
+    [StringView] line{text.lineAt(n)}
+    [StringView] kind{line.splitPart(stringFrom("\t").view(), 0)}
+    if(kind.equalsText("playing")) {
+      snap.hasPlaying = true
+      snap.playingList = line.splitPart(stringFrom("\t").view(), 1).toOwned()
+      snap.position = tsv_tab_number(line, 2)
+      snap.resumeSeconds = convert<f64>(tsv_tab_number(line, 3)) / 1000.0f64
+      snap.resumeKey = line.splitPart(stringFrom("\t").view(), 4).toOwned()
+      if(snap.resumeKey.count() == 0) {
+        snap.playingList = String{}
+        snap.position = -1
+        snap.resumeSeconds = 0.0f64
+      }
+    }
+    if(kind.equalsText("list")) {
+      snap.hasList = true
+      snap.listScroll = convert<f64>(tsv_tab_number(line, 1))
+      // A row is known by its place among the entries, which only Lur's own playlists keep between runs.
+      if(shown.startsWith(stringFrom("local-").view())) {
+        snap.listSelection = line.splitPart(stringFrom("\t").view(), 2).toOwned()
+      }
+    }
+    if(kind.equalsText("nav")) {
+      snap.hasNav = true
+      snap.navScroll = convert<f64>(tsv_tab_number(line, 1))
+      snap.navSelection = line.splitPart(stringFrom("\t").view(), 2).toOwned()
+    }
+    if(kind.equalsText("source")) {
+      [mut] src{SessionSourceState{}}
+      src.index = tsv_tab_number(line, 1)
+      src.playlistsOpen = tsv_tab_number(line, 2) == 1
+      src.albumsOpen = tsv_tab_number(line, 3) == 1
+      src.artistsOpen = tsv_tab_number(line, 4) == 1
+      src.albumFrom = tsv_tab_number(line, 5)
+      src.albumTo = tsv_tab_number(line, 6)
+      src.artistFrom = tsv_tab_number(line, 7)
+      src.artistTo = tsv_tab_number(line, 8)
+      snap.sources.push(src)
+    }
+    if(kind.equalsText("open")) {
+      [String] key{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
+      [bool] ownRow{key.view().startsWith(stringFrom("pl:local-").view())}
+      [bool] otherRow{key.view().startsWith(stringFrom("pl:").view()) && !ownRow}
+      if(key.count() > 0 && !otherRow) {
+        snap.openKeys.push(key)
+      }
+    }
+  }
+  return(snap)
+}

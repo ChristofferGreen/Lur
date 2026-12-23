@@ -1,0 +1,236 @@
+// Unit tests for src/domain/ratings.prime and src/domain/session.prime.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/test/*
+import<"../../src/genre.prime">
+import<"../../src/model.prime">
+import<"../../src/domain/ratings.prime">
+import<"../../src/domain/session.prime">
+
+[test void effects(heap_alloc)]
+test_ratings_set_get_overwrite_clear_clamp() {
+  [RatingsStore mut] store{RatingsStore{}}
+  check(store.get(stringFrom("0:missing").view()) == 0)
+
+  // Empty key is ignored.
+  store.set(stringFrom(""), 5)
+  check(store.formatTsv().count() == 0)
+
+  // Setting 0 on unknown key does not add an entry.
+  store.set(stringFrom("0:unrated"), 0)
+  check(store.get(stringFrom("0:unrated").view()) == 0)
+  check(store.formatTsv().count() == 0)
+
+  // Basic set/get and overwrite.
+  store.set(stringFrom("0:/music/a.flac"), 7)
+  check(store.get(stringFrom("0:/music/a.flac").view()) == 7)
+  store.set(stringFrom("0:/music/a.flac"), 9)
+  check(store.get(stringFrom("0:/music/a.flac").view()) == 9)
+
+  // Clamping below 0 and above 10.
+  store.set(stringFrom("0:/music/high.flac"), 15)
+  check(store.get(stringFrom("0:/music/high.flac").view()) == 10)
+  store.set(stringFrom("0:/music/low.flac"), 4)
+  check(store.get(stringFrom("0:/music/low.flac").view()) == 4)
+  store.set(stringFrom("0:/music/low.flac"), -3)
+  check(store.get(stringFrom("0:/music/low.flac").view()) == 0)
+
+  // Clearing an existing rating to 0 removes it from TSV output.
+  store.set(stringFrom("0:/music/a.flac"), 0)
+  check(store.get(stringFrom("0:/music/a.flac").view()) == 0)
+  [String] tsv{store.formatTsv()}
+  check(tsv.view().equalsText("10\t0:/music/high.flac\n"))
+}
+
+[test void effects(heap_alloc)]
+test_ratings_tsv_round_trip_and_malformed() {
+  [RatingsStore mut] store{RatingsStore{}}
+  store.set(stringFrom("0:/music/one.mp3"), 6)
+  store.set(stringFrom("2:jelly-42"), 10)
+  store.set(stringFrom("0:/music/tab\tkey\nline"), 3)
+  store.set(stringFrom("0:/music/cleared.mp3"), 5)
+  store.set(stringFrom("0:/music/cleared.mp3"), 0)
+
+  [String] saved{store.formatTsv()}
+  [RatingsStore mut] loaded{RatingsStore{}}
+  loaded.parseTsv(saved.view())
+  check(loaded.get(stringFrom("0:/music/one.mp3").view()) == 6)
+  check(loaded.get(stringFrom("2:jelly-42").view()) == 10)
+  check(loaded.get(stringFrom("0:/music/tab key line").view()) == 3)
+  check(loaded.get(stringFrom("0:/music/cleared.mp3").view()) == 0)
+
+  // Malformed, empty, out-of-range, and duplicate lines.
+  [RatingsStore mut] messy{RatingsStore{}}
+  [String] input{stringFrom("\n   \nbadline\n0\t0:zero\n11\t0:eleven\n-2\t0:neg\n5\t\n4\t0:dup\n8\t0:dup\n")}
+  messy.parseTsv(input.view())
+  check(messy.get(stringFrom("0:zero").view()) == 0)
+  check(messy.get(stringFrom("0:eleven").view()) == 0)
+  check(messy.get(stringFrom("0:neg").view()) == 0)
+  check(messy.get(stringFrom("0:dup").view()) == 4)
+  check(messy.keys.count() == 1)
+}
+
+[test void effects(heap_alloc)]
+test_playlists_tsv_round_trip_and_malformed() {
+  [vector<Playlist> mut] playlists{vector<Playlist>()}
+  [mut] p1{Playlist{}}
+  p1.id = stringFrom("local-1")
+  p1.name = stringFrom("Late\tNight")
+  p1.source = SourceKind.local
+  playlists.push(p1)
+
+  [mut] p2{Playlist{}}
+  p2.id = stringFrom("local-2")
+  p2.name = stringFrom("Favorites")
+  p2.source = SourceKind.local
+  playlists.push(p2)
+
+  // Non-local playlist should not be written to playlists.tsv.
+  [mut] pPlex{Playlist{}}
+  pPlex.id = stringFrom("plex-9")
+  pPlex.name = stringFrom("Server List")
+  pPlex.source = SourceKind.plex
+  playlists.push(pPlex)
+
+  [vector<PlaylistEntry> mut] entries{vector<PlaylistEntry>()}
+  [mut] e1{PlaylistEntry{}}
+  e1.playlist = stringFrom("local-1")
+  e1.isAlbum = true
+  e1.ref = stringFrom("0:artist:album")
+  entries.push(e1)
+
+  [mut] e2{PlaylistEntry{}}
+  e2.playlist = stringFrom("local-2")
+  e2.isAlbum = false
+  e2.ref = stringFrom("0:/music/track\n1.flac")
+  entries.push(e2)
+
+  [mut] ePlex{PlaylistEntry{}}
+  ePlex.playlist = stringFrom("plex-9")
+  ePlex.isAlbum = false
+  ePlex.ref = stringFrom("1:999")
+  entries.push(ePlex)
+
+  [String] tsv{format_playlists_tsv(playlists, entries)}
+  [vector<Playlist> mut] outPlaylists{vector<Playlist>()}
+  [vector<PlaylistEntry> mut] outEntries{vector<PlaylistEntry>()}
+  parse_playlists_tsv(tsv.view(), outPlaylists, outEntries)
+
+  check(outPlaylists.count() == 2)
+  check(outPlaylists[0].id.view().equalsText("local-1"))
+  check(outPlaylists[0].name.view().equalsText("Late Night"))
+  check(outPlaylists[1].id.view().equalsText("local-2"))
+  check(outPlaylists[1].name.view().equalsText("Favorites"))
+
+  check(outEntries.count() == 2)
+  check(outEntries[0].playlist.view().equalsText("local-1"))
+  check(outEntries[0].isAlbum)
+  check(outEntries[0].ref.view().equalsText("0:artist:album"))
+  check(outEntries[1].playlist.view().equalsText("local-2"))
+  check(!outEntries[1].isAlbum)
+  check(outEntries[1].ref.view().equalsText("0:/music/track 1.flac"))
+
+  // Malformed / unknown / empty lines are ignored.
+  [vector<Playlist> mut] badPlaylists{vector<Playlist>()}
+  [vector<PlaylistEntry> mut] badEntries{vector<PlaylistEntry>()}
+  [String] bad{stringFrom("\nX\tignored\nP\t\tno-id\nE\tlocal-1\tT\t\nE\t\tA\tref\nP\tlocal-3\tOK\n")}
+  parse_playlists_tsv(bad.view(), badPlaylists, badEntries)
+  check(badPlaylists.count() == 1)
+  check(badPlaylists[0].id.view().equalsText("local-3"))
+  check(badPlaylists[0].name.view().equalsText("OK"))
+  check(badEntries.count() == 0)
+}
+
+[test void effects(heap_alloc)]
+test_session_tsv_round_trip_and_rules() {
+  [SessionSnapshot mut] snap{SessionSnapshot{}}
+  snap.playingList = stringFrom("local-1")
+  snap.position = 4
+  snap.resumeSeconds = 123.456f64
+  snap.resumeKey = stringFrom("0:/music/song.flac")
+  snap.listScroll = 420.0f64
+  snap.listSelection = stringFrom("row-3")
+  snap.navScroll = 88.0f64
+  snap.navSelection = stringFrom("pl:local-1")
+
+  [mut] src0{SessionSourceState{}}
+  src0.index = 0
+  src0.playlistsOpen = true
+  src0.albumsOpen = false
+  src0.artistsOpen = true
+  src0.albumFrom = 0
+  src0.albumTo = 5
+  src0.artistFrom = 10
+  src0.artistTo = 15
+  snap.sources.push(src0)
+
+  [mut] src1{SessionSourceState{}}
+  src1.index = 1
+  src1.playlistsOpen = false
+  src1.albumsOpen = true
+  src1.artistsOpen = true
+  src1.albumFrom = 2
+  src1.albumTo = 7
+  src1.artistFrom = 20
+  src1.artistTo = 25
+  snap.sources.push(src1)
+
+  snap.openKeys.push(stringFrom("pl:local-1"))
+  snap.openKeys.push(stringFrom("alb:0:foo"))
+  snap.openKeys.push(stringFrom("pl:plex-5"))
+
+  [String] tsv{format_session_tsv(snap)}
+
+  // Local shown playlist restores listSelection; non-local playlist open key is filtered out.
+  [SessionSnapshot] localSnap{parse_session_tsv(tsv.view(), stringFrom("local-1").view())}
+  check(localSnap.hasPlaying)
+  check(localSnap.playingList.view().equalsText("local-1"))
+  check(localSnap.position == 4)
+  check(localSnap.resumeSeconds > 123.45f64 && localSnap.resumeSeconds < 123.46f64)
+  check(localSnap.resumeKey.view().equalsText("0:/music/song.flac"))
+  check(localSnap.hasList)
+  check(localSnap.listScroll == 420.0f64)
+  check(localSnap.listSelection.view().equalsText("row-3"))
+  check(localSnap.hasNav)
+  check(localSnap.navScroll == 88.0f64)
+  check(localSnap.navSelection.view().equalsText("pl:local-1"))
+  check(localSnap.sources.count() == 2)
+  check(localSnap.sources[0].index == 0)
+  check(localSnap.sources[0].playlistsOpen)
+  check(!localSnap.sources[0].albumsOpen)
+  check(localSnap.sources[0].artistsOpen)
+  check(localSnap.sources[0].albumFrom == 0)
+  check(localSnap.sources[0].albumTo == 5)
+  check(localSnap.sources[0].artistFrom == 10)
+  check(localSnap.sources[0].artistTo == 15)
+  check(localSnap.sources[1].index == 1)
+  check(!localSnap.sources[1].playlistsOpen)
+  check(localSnap.sources[1].albumsOpen)
+  check(localSnap.sources[1].artistsOpen)
+  check(localSnap.sources[1].albumFrom == 2)
+  check(localSnap.sources[1].albumTo == 7)
+  check(localSnap.sources[1].artistFrom == 20)
+  check(localSnap.sources[1].artistTo == 25)
+  check(localSnap.openKeys.count() == 2)
+  check(localSnap.openKeys[0].view().equalsText("pl:local-1"))
+  check(localSnap.openKeys[1].view().equalsText("alb:0:foo"))
+
+  // Non-local shown playlist does not restore listSelection.
+  [SessionSnapshot] remoteSnap{parse_session_tsv(tsv.view(), stringFrom("plex-1").view())}
+  check(remoteSnap.listSelection.count() == 0)
+
+  // Empty resumeKey clears playingList/position/resumeSeconds; unknown/malformed lines are ignored.
+  [String] partial{stringFrom("\nunknown\tfoo\tbar\nplaying\tlocal-2\t7\t5000\t\nopen\t\n")}
+  [SessionSnapshot] cleared{parse_session_tsv(partial.view(), stringFrom("local-2").view())}
+  check(cleared.hasPlaying)
+  check(cleared.playingList.count() == 0)
+  check(cleared.position == -1)
+  check(cleared.resumeSeconds == 0.0f64)
+  check(cleared.resumeKey.count() == 0)
+  check(!cleared.hasList)
+  check(!cleared.hasNav)
+  check(cleared.openKeys.count() == 0)
+}

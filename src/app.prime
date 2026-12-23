@@ -95,10 +95,8 @@ Lur() {
   [String mut] shown{String{}}
   [PlaybackQueue mut] pq{PlaybackQueue{}}
   [i32 mut] current{-1}
-  // Lur's own ratings (of tracks that are not a Plex server's): the keys, their half stars, and where each key is.
-  [vector<String> mut] ratedKeys{vector<String>()}
-  [vector<i32> mut] ratedValues{vector<i32>()}
-  [StringMap<i32> mut] ratedAt{StringMap<i32>{}}
+  // Lur's own ratings (of tracks that are not a Plex server's).
+  [RatingsStore mut] ratings{RatingsStore{}}
   // The genres the Plex server keeps with its albums and artists, by the number it gives each (see
   // "Plex genres").
   [StringMap<i32> mut] plexGenreAt{StringMap<i32>{}}
@@ -1517,12 +1515,7 @@ Lur() {
     if(this.library.tracks[track].source == SourceKind.plex) {
       return(this.library.tracks[track].rating)
     }
-    [String] key{this.library.tracks[track].key}
-    [i32] at{this.ratedAt.getOr(key.view(), -1)}
-    if(at < 0) {
-      return(0)
-    }
-    return(this.ratedValues[at])
+    return(this.ratings.get(this.library.tracks[track].key.view()))
   }
 
   // Rates a track (0 takes its rating away). A Plex track's rating goes to its server, and comes back if the
@@ -1561,14 +1554,7 @@ Lur() {
       this.trackRequest(request, RequestKind.plexRating, note)
       return()
     }
-    [i32] at{this.ratedAt.getOr(key.view(), -1)}
-    if(at >= 0) {
-      this.ratedValues[at] = halves
-    } else {
-      this.ratedAt.insert(key.view(), this.ratedKeys.count())
-      this.ratedValues.push(halves)
-      this.ratedKeys.push(key)
-    }
+    this.ratings.set(key, halves)
     this.saveRatings()
   }
 
@@ -1599,33 +1585,12 @@ Lur() {
   // Lur's own ratings, a line each: the half stars, a tab, the track's key. A track without a rating has no line.
   [mut effects(heap_alloc)]
   saveRatings() {
-    [mut] out{String{}}
-    for([i32 mut] i{0}; i < this.ratedKeys.count(); ++i) {
-      if(this.ratedValues[i] > 0) {
-        out = out + stringFromI32(this.ratedValues[i])
-        out.append("\t")
-        out = out + one_line(this.ratedKeys[i].view())
-        out.append("\n")
-      }
-    }
-    ps_ui_write_text(this.ratingsPath(), out)
+    ps_ui_write_text(this.ratingsPath(), this.ratings.formatTsv())
   }
 
   [mut effects(heap_alloc)]
   loadRatings() {
-    [String] text{ps_ui_read_text(this.ratingsPath())}
-    [StringView] view{text.view()}
-    [i32] lines{view.lineCount()}
-    for([i32 mut] n{0}; n < lines; ++n) {
-      [StringView] line{view.lineAt(n)}
-      [i32] halves{convert<i32>(line.splitPart(stringFrom("\t").view(), 0).trim().parseI64Or(0))}
-      [String] key{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
-      if(halves >= 1 && halves <= 10 && key.count() > 0 && this.ratedAt.getOr(key.view(), -1) < 0) {
-        this.ratedAt.insert(key.view(), this.ratedKeys.count())
-        this.ratedValues.push(halves)
-        this.ratedKeys.push(key)
-      }
-    }
+    this.ratings.parseTsv(ps_ui_read_text(this.ratingsPath()).view())
   }
 
   // A toggle ending at `right`: a flat label when off, a sunken button in the readout colour when on. Returns its
@@ -4767,55 +4732,12 @@ Lur() {
   // Lur's own playlists, one line each, then their entries: "P\tid\tname" and "E\tplaylist\tA|T\tkey".
   [mut effects(heap_alloc)]
   savePlaylists() {
-    [mut] out{String{}}
-    for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
-      if(this.playlists[i].source == SourceKind.local) {
-        out.append("P\t")
-        out = out + own(this.playlists[i].id)
-        out.append("\t")
-        out = out + one_line(this.playlists[i].name.view())
-        out.append("\n")
-      }
-    }
-    for([i32 mut] e{0}; e < this.entries.count(); ++e) {
-      [i32] at{this.playlistIndex(this.entries[e].playlist.view())}
-      if(at >= 0 && this.playlists[at].source == SourceKind.local) {
-        out.append("E\t")
-        out = out + own(this.entries[e].playlist)
-        if(this.entries[e].isAlbum) {
-          out.append("\tA\t")
-        } else {
-          out.append("\tT\t")
-        }
-        out = out + one_line(this.entries[e].ref.view())
-        out.append("\n")
-      }
-    }
-    ps_ui_write_text(this.playlistsPath(), out)
+    ps_ui_write_text(this.playlistsPath(), format_playlists_tsv(this.playlists, this.entries))
   }
 
   [mut effects(heap_alloc)]
   loadPlaylists() {
-    [String] text{ps_ui_read_text(this.playlistsPath())}
-    [StringView] view{text.view()}
-    [i32] lines{view.lineCount()}
-    for([i32 mut] n{0}; n < lines; ++n) {
-      [StringView] line{view.lineAt(n)}
-      [String] kind{line.splitPart(stringFrom("\t").view(), 0).toOwned()}
-      if(kind.view().equalsText("P")) {
-        [mut] playlist{Playlist{}}
-        playlist.id = line.splitPart(stringFrom("\t").view(), 1).toOwned()
-        playlist.name = line.splitPart(stringFrom("\t").view(), 2).toOwned()
-        this.playlists.push(playlist)
-      }
-      if(kind.view().equalsText("E")) {
-        [mut] entry{PlaylistEntry{}}
-        entry.playlist = line.splitPart(stringFrom("\t").view(), 1).toOwned()
-        entry.isAlbum = line.splitPart(stringFrom("\t").view(), 2).equalsText("A")
-        entry.ref = line.splitPart(stringFrom("\t").view(), 3).toOwned()
-        this.entries.push(entry)
-      }
-    }
+    parse_playlists_tsv(ps_ui_read_text(this.playlistsPath()).view(), this.playlists, this.entries)
   }
 
   [mut effects(heap_alloc)]
@@ -4876,69 +4798,46 @@ Lur() {
   // What is shown, the window and the switches are preferences (see `savePreferences`).
   [String effects(heap_alloc)]
   sessionText([bool] exact) {
-    [mut] out{stringFrom("playing\t")}
-    out = out + one_line(this.pq.playingList.view())
-    out.append("\t")
-    out = out + stringFromI32(this.pq.position)
-    out.append("\t")
-    [mut] key{own(this.resumeKey)}
-    [mut] seconds{this.resumeSeconds}
+    [SessionSnapshot mut] snap{SessionSnapshot{}}
+    snap.playingList = this.pq.playingList
+    snap.position = this.pq.position
+    snap.resumeKey = this.resumeKey
+    snap.resumeSeconds = this.resumeSeconds
     if(this.current >= 0 && this.current < this.library.tracks.count()) {
-      key = this.library.tracks[this.current].key
-      seconds = this.elapsed()
+      snap.resumeKey = this.library.tracks[this.current].key
+      snap.resumeSeconds = this.elapsed()
       if(this.playback == PlaybackState.playing && !exact) {
         // Playing moves it all the time: every five seconds is often enough to write it down.
-        seconds = round_down(seconds / 5.0f64) * 5.0f64
+        snap.resumeSeconds = round_down(snap.resumeSeconds / 5.0f64) * 5.0f64
       }
       if(this.playback == PlaybackState.ended || this.playback == PlaybackState.loading) {
-        seconds = this.pendingSeek
+        snap.resumeSeconds = this.pendingSeek
       }
     }
-    out = out + stringFromI32(convert<i32>(seconds * 1000.0f64))
-    out.append("\t")
-    out = out + one_line(key.view())
-    out.append("\nlist\t")
-    [mut] listAt{this.listScroll}
+    snap.listScroll = this.listScroll
     if(this.wantListScroll > 0.0f64) {
-      listAt = this.wantListScroll
+      snap.listScroll = this.wantListScroll
     }
-    out = out + stringFromI32(convert<i32>(listAt))
-    out.append("\t")
-    out = out + one_line(this.listSelection.view())
-    out.append("\nnav\t")
-    [mut] navAt{this.navScroll}
+    snap.listSelection = this.listSelection
+    snap.navScroll = this.navScroll
     if(this.wantNavScroll > 0.0f64) {
-      navAt = this.wantNavScroll
+      snap.navScroll = this.wantNavScroll
     }
-    out = out + stringFromI32(convert<i32>(navAt))
-    out.append("\t")
-    out = out + one_line(this.navSelection.view())
-    out.append("\n")
+    snap.navSelection = this.navSelection
     for([i32 mut] s{0}; s < this.sources.count(); ++s) {
-      out.append("source\t")
-      out = out + stringFromI32(s)
-      out.append("\t")
-      out = out + stringFromI32(flag_number(this.sources[s].playlistsOpen))
-      out.append("\t")
-      out = out + stringFromI32(flag_number(this.sources[s].albumsOpen))
-      out.append("\t")
-      out = out + stringFromI32(flag_number(this.sources[s].artistsOpen))
-      out.append("\t")
-      out = out + stringFromI32(this.sources[s].albumFrom)
-      out.append("\t")
-      out = out + stringFromI32(this.sources[s].albumTo)
-      out.append("\t")
-      out = out + stringFromI32(this.sources[s].artistFrom)
-      out.append("\t")
-      out = out + stringFromI32(this.sources[s].artistTo)
-      out.append("\n")
+      [mut] src{SessionSourceState{}}
+      src.index = s
+      src.playlistsOpen = this.sources[s].playlistsOpen
+      src.albumsOpen = this.sources[s].albumsOpen
+      src.artistsOpen = this.sources[s].artistsOpen
+      src.albumFrom = this.sources[s].albumFrom
+      src.albumTo = this.sources[s].albumTo
+      src.artistFrom = this.sources[s].artistFrom
+      src.artistTo = this.sources[s].artistTo
+      snap.sources.push(src)
     }
-    for([i32 mut] i{0}; i < this.openKeys.count(); ++i) {
-      out.append("open\t")
-      out = out + one_line(this.openKeys[i].view())
-      out.append("\n")
-    }
-    return(out)
+    snap.openKeys = this.openKeys
+    return(format_session_tsv(snap))
   }
 
   // Writes the session if it changed, at most once a second (`now` writes it whatever the time, for the end of
@@ -4960,54 +4859,37 @@ Lur() {
 
   [mut effects(heap_alloc)]
   loadSession() {
-    [String] text{ps_ui_read_text(this.sessionPath())}
-    [StringView] view{text.view()}
-    [i32] lines{view.lineCount()}
-    for([i32 mut] n{0}; n < lines; ++n) {
-      [StringView] line{view.lineAt(n)}
-      [StringView] kind{line.splitPart(stringFrom("\t").view(), 0)}
-      if(kind.equalsText("playing")) {
-        this.pq.playingList = line.splitPart(stringFrom("\t").view(), 1).toOwned()
-        this.pq.position = tab_number(line, 2)
-        this.resumeSeconds = convert<f64>(tab_number(line, 3)) / 1000.0f64
-        this.resumeKey = line.splitPart(stringFrom("\t").view(), 4).toOwned()
-        if(this.resumeKey.count() == 0) {
-          this.pq.playingList = String{}
-          this.pq.position = -1
-          this.resumeSeconds = 0.0f64
-        }
+    [SessionSnapshot] snap{parse_session_tsv(ps_ui_read_text(this.sessionPath()).view(), this.shown.view())}
+    if(snap.hasPlaying) {
+      this.pq.playingList = snap.playingList
+      this.pq.position = snap.position
+      this.resumeSeconds = snap.resumeSeconds
+      this.resumeKey = snap.resumeKey
+    }
+    if(snap.hasList) {
+      this.wantListScroll = snap.listScroll
+      if(this.shown.view().startsWith(stringFrom("local-").view())) {
+        this.listSelection = snap.listSelection
       }
-      if(kind.equalsText("list")) {
-        this.wantListScroll = convert<f64>(tab_number(line, 1))
-        // A row is known by its place among the entries, which only Lur's own playlists keep between runs.
-        if(this.shown.view().startsWith(stringFrom("local-").view())) {
-          this.listSelection = line.splitPart(stringFrom("\t").view(), 2).toOwned()
-        }
+    }
+    if(snap.hasNav) {
+      this.wantNavScroll = snap.navScroll
+      this.navSelection = snap.navSelection
+    }
+    for([i32 mut] i{0}; i < snap.sources.count(); ++i) {
+      [i32] s{snap.sources[i].index}
+      if(s >= 0 && s < this.sources.count()) {
+        this.sources[s].playlistsOpen = snap.sources[i].playlistsOpen
+        this.sources[s].albumsOpen = snap.sources[i].albumsOpen
+        this.sources[s].artistsOpen = snap.sources[i].artistsOpen
+        this.sources[s].albumFrom = snap.sources[i].albumFrom
+        this.sources[s].albumTo = snap.sources[i].albumTo
+        this.sources[s].artistFrom = snap.sources[i].artistFrom
+        this.sources[s].artistTo = snap.sources[i].artistTo
       }
-      if(kind.equalsText("nav")) {
-        this.wantNavScroll = convert<f64>(tab_number(line, 1))
-        this.navSelection = line.splitPart(stringFrom("\t").view(), 2).toOwned()
-      }
-      if(kind.equalsText("source")) {
-        [i32] s{tab_number(line, 1)}
-        if(s >= 0 && s < this.sources.count()) {
-          this.sources[s].playlistsOpen = tab_number(line, 2) == 1
-          this.sources[s].albumsOpen = tab_number(line, 3) == 1
-          this.sources[s].artistsOpen = tab_number(line, 4) == 1
-          this.sources[s].albumFrom = tab_number(line, 5)
-          this.sources[s].albumTo = tab_number(line, 6)
-          this.sources[s].artistFrom = tab_number(line, 7)
-          this.sources[s].artistTo = tab_number(line, 8)
-        }
-      }
-      if(kind.equalsText("open")) {
-        [String] key{line.splitPart(stringFrom("\t").view(), 1).toOwned()}
-        [bool] ownRow{key.view().startsWith(stringFrom("pl:local-").view())}
-        [bool] otherRow{key.view().startsWith(stringFrom("pl:").view()) && !ownRow}
-        if(key.count() > 0 && !otherRow) {
-          this.openKeys.push(key)
-        }
-      }
+    }
+    for([i32 mut] i{0}; i < snap.openKeys.count(); ++i) {
+      this.openKeys.push(snap.openKeys[i])
     }
   }
 
