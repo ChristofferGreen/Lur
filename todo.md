@@ -19,13 +19,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 Follows PrimeStruct's strict lexical structured-concurrency philosophy: no escaping tasks, no dynamic spawning inside UI callbacks (no `effects(task)` on `Lur.handle()` / `Lur.draw()`), fixed workers owned by `main()`, bounded channels for backpressure, and deterministic VM tests.
 
-### T18 — Offload library indexing & server JSON parsing to a `main()`-owned indexer worker
-- **Scope:** Spawn a single lexically-owned indexer worker in `src/main.prime` connected via bounded channels that parses Plex/Jellyfin pages and builds `Library` snapshots off the UI thread. Transfer completed snapshots via zero-copy `move` (or immutable `Arc<Library>` once available) and wake the UI event loop with `ps_ui_wake()`. Close the job channel and `wait()` the worker cleanly before `ps_ui_quit()`.
-- **Acceptance criteria:**
-  - `Library.index()` and bulk Plex/Jellyfin JSON parsing no longer block the AppKit UI thread.
-  - `Lur.handle()` and `Lur.draw()` remain free of `effects(task)`.
-  - Worker lifecycle is strictly scoped to `main()`, with headless, HTTP integration, and `appkit` builds passing.
-
 ### T19 — Add deterministic concurrent VM tests for worker protocols
 - **Scope:** Add `tests/unit/workers_test.prime` exercising the artwork and indexer worker channel protocols on the PrimeStruct VM across multiple `--vm-schedule-seed` values. Verify bounded-channel backpressure, stale-generation dropping (e.g., superseded album/library requests), clean termination on channel close, and freedom from deadlocks.
 - **Acceptance criteria:**
