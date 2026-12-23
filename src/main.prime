@@ -11,7 +11,9 @@ import /std/math/*
 import /std/json/*
 import /std/ui/native/*
 import /std/ui/canvas/*
+import /std/sync/*
 import<"./domain/model.prime">
+import<"./workers/artwork.prime">
 import<"./domain/text.prime">
 import<"./domain/genre.prime">
 import<"./ui/draw.prime">
@@ -86,7 +88,7 @@ build_menus() {
   ps_ui_menu_bar_add_role(window, 2)
 }
 
-[int effects(heap_alloc, io_out)]
+[int effects(heap_alloc, io_out, task, channel)]
 main() {
   if(!ps_ui_init("Lur")) {
     return(1)
@@ -94,7 +96,12 @@ main() {
   build_menus()
   [u64] window{ps_ui_window_create("Lur", 550, 900)}
   ps_ui_window_set_autosave_name(window, "Lur")
+  [Channel<ArtJob>] artJobs{Channel<ArtJob>{[capacity] 32i32}}
+  [Channel<ArtResult>] artDone{Channel<ArtResult>{[capacity] 32i32}}
+  [Task<void>] artWorker{[spawn] run_art_worker(artJobs, artDone)}
   [mut] lur{Lur{}}
+  lur.artJobs = artJobs
+  lur.artDone = artDone
   lur.start(window)
   lur.draw()
   ps_ui_window_show(window)
@@ -107,6 +114,22 @@ main() {
   lur.dirty = true
   lur.saveIfChanged()
   lur.saveSession(true)
+  artJobs.close()
+  wait(artWorker)
+  [bool mut] moreArt{true}
+  while(moreArt) {
+    pick(artDone.tryReceive()) {
+      none {
+        moreArt = false
+      }
+      some(result) {
+        if(result.imageHandle != 0u64) {
+          [Image] img{[handle] result.imageHandle}
+          img.free()
+        }
+      }
+    }
+  }
   ps_ui_quit()
   return(0)
 }

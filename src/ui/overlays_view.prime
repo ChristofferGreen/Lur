@@ -8,7 +8,7 @@ import /std/math/*
 import /std/ui/native/*
 import /std/ui/canvas/*
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 overlays_draw_picker_and_menu([Lur mut] app) {
   if(app.menuOpen) {
     app.drawMenu()
@@ -70,7 +70,7 @@ overlays_draw_menu([Lur mut] app) {
 }
 
 // The playlist picker: dropped from the PLAYLIST button, a grid of cards grouped by source.
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 overlays_draw_picker([Lur mut] app) {
   [Painter] p{app.paint}
   app.addHit(0.0f64, 0.0f64, app.width, app.height, HitKind.pickerOutside, 0, 0)
@@ -168,7 +168,7 @@ overlays_picker_count([Lur] app, [i32] s) {
   return(count)
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 overlays_draw_picker_card([Lur mut] app, [i32] i, [f64] x, [f64] y, [f64] width, [f64] height) {
   [Painter] p{app.paint}
   [bool] shownHere{app.playlists[i].id.view().equals(app.shown.view())}

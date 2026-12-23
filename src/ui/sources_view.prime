@@ -9,7 +9,7 @@ import /std/ui/native/*
 import /std/ui/canvas/*
 
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 sources_draw([Lur mut] app) {
   [Painter] p{app.paint}
   [f64] bottom{app.listBottom()}
@@ -135,7 +135,7 @@ sources_nav_row_back([Lur] app, [f64] x, [f64] y, [f64] width, [f64] height, [St
 }
 
 // One source: its header (service, server, status), then Playlists, Albums and Artists. Returns the y after it.
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 sources_draw_section([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
   [Painter] p{app.paint}
   [SourceKind] source{source_of_code(s)}
@@ -221,7 +221,7 @@ sources_draw_section([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f
   return(y)
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 sources_draw_nav_playlists([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
   [Painter] p{app.paint}
   [SourceKind] source{source_of_code(s)}
@@ -327,7 +327,7 @@ sources_letter_in([Lur] app, [i32] from, [i32] to, [StringView] name) {
   return(index >= from && index <= to)
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 sources_draw_nav_albums([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
   [Painter] p{app.paint}
   [SourceKind] source{source_of_code(s)}
@@ -371,7 +371,7 @@ sources_draw_nav_albums([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width,
 }
 
 // An album row of the panel, indented by `indent`, and its tracks when it is open.
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 sources_draw_nav_album([Lur mut] app, [i32] a, [f64] x, [f64] top, [f64] width, [f64] indent, [f64] clipTop, [f64] clipBottom) {
   [Painter] p{app.paint}
   [mut] y{top}
@@ -433,7 +433,7 @@ sources_draw_nav_album([Lur mut] app, [i32] a, [f64] x, [f64] top, [f64] width, 
   return(y)
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 sources_draw_nav_artists([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
   [Painter] p{app.paint}
   [SourceKind] source{source_of_code(s)}

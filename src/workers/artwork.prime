@@ -1,0 +1,102 @@
+// Artwork worker: offloads cover probing, decoding, embedded artwork extraction, and accent calculation
+// from the UI thread onto a main()-owned worker task communicating over bounded channels.
+
+import /std/sync/*
+import /std/text/*
+import /std/text/view/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+[struct]
+ArtJob() {
+  [String mut] albumKey{String{}}
+  [String mut] artLocation{String{}}
+  [String mut] firstTrackLocation{String{}}
+  [String mut] cachePath{String{}}
+  [i32 mut] generation{0}
+  [bool mut] isRemote{false}
+  [bool mut] cacheOnly{false}
+}
+
+[struct]
+ArtResult() {
+  [String mut] albumKey{String{}}
+  [u64 mut] imageHandle{0}
+  [u64 mut] accent{0}
+  [i32 mut] generation{0}
+  [bool mut] needsDownload{false}
+}
+
+// Probes local cover paths (artLocation, sibling cover/folder/Folder/front.jpg, embedded media artwork)
+// or checks the cached file for remote covers, and computes the image accent color off the UI thread.
+[ArtResult effects(heap_alloc)]
+art_load_cover([ArtJob] job) {
+  [ArtResult mut] result{ArtResult{}}
+  result.albumKey = job.albumKey
+  result.generation = job.generation
+  if(job.isRemote) {
+    [Image] cached{load_image(job.cachePath)}
+    if(cached.loaded()) {
+      result.imageHandle = cached.handle
+      result.accent = cached.accent()
+      return(result)
+    }
+    if(!job.cacheOnly) {
+      result.needsDownload = true
+    }
+    return(result)
+  }
+  [mut] image{load_image(job.artLocation)}
+  if(!image.loaded() && job.artLocation.count() > 0) {
+    [StringView] full{job.artLocation.view()}
+    [i32] slash{full.lastIndexOf(stringFrom("/").view())}
+    if(slash >= 0) {
+      [String] folder{full.slice(0, slash + 1).toOwned()}
+      image = load_image(folder + stringFrom("cover.jpg"))
+      if(!image.loaded()) {
+        image = load_image(folder + stringFrom("folder.jpg"))
+      }
+      if(!image.loaded()) {
+        image = load_image(folder + stringFrom("Folder.jpg"))
+      }
+      if(!image.loaded()) {
+        image = load_image(folder + stringFrom("front.jpg"))
+      }
+    }
+  }
+  if(!image.loaded() && job.firstTrackLocation.count() > 0 && job.cachePath.count() > 0) {
+    if(media_artwork(job.firstTrackLocation, job.cachePath)) {
+      image = load_image(job.cachePath)
+    }
+  }
+  if(image.loaded()) {
+    result.imageHandle = image.handle
+    result.accent = image.accent()
+  }
+  return(result)
+}
+
+// Worker loop owned by main(). Exits cleanly once `jobs` is closed and drained.
+// Uses trySend so a full result channel never deadlocks shutdown, freeing the handle if dropped.
+[effects(heap_alloc, channel)]
+run_art_worker([Channel<ArtJob>] jobs, [Channel<ArtResult>] done) {
+  [bool mut] open{true}
+  while(open) {
+    pick(jobs.receive()) {
+      none {
+        open = false
+      }
+      some(job) {
+        [ArtResult] result{art_load_cover(job)}
+        [u64] imageHandle{result.imageHandle}
+        if(!done.trySend(result)) {
+          if(imageHandle != 0u64) {
+            [Image] img{[handle] imageHandle}
+            img.free()
+          }
+        }
+        ps_ui_wake()
+      }
+    }
+  }
+}

@@ -9,6 +9,7 @@ import /std/text/string_map/*
 import /std/math/*
 import /std/ui/native/*
 import /std/ui/canvas/*
+import /std/sync/*
 
 [f64 effects(none)]
 window_width() {
@@ -240,6 +241,10 @@ Lur() {
   // How many tracks and albums each source gives, counted when the library is indexed.
   [vector<i32> mut] sourceTracks{vector<i32>()}
   [vector<i32> mut] sourceAlbums{vector<i32>()}
+  // Bounded channels connecting the UI thread to the main()-owned artwork worker.
+  [Channel<ArtJob> mut] artJobs{Channel<ArtJob>{[capacity] 1i32}}
+  [Channel<ArtResult> mut] artDone{Channel<ArtResult>{[capacity] 1i32}}
+  [i32 mut] artGeneration{1}
 
   // --- Lookups ------------------------------------------------------------------------------------------------
 
@@ -876,7 +881,7 @@ Lur() {
 
   // --- Drawing: the player ------------------------------------------------------------------------------------
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   draw() {
     this.hits = vector<Hit>()
     this.paint.canvas.begin()
@@ -906,7 +911,7 @@ Lur() {
     player_draw_titlebar(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawArt() {
     player_draw_art(this)
   }
@@ -921,14 +926,56 @@ Lur() {
     player_draw_placeholder_art(this, x, y, size, accent)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   loadCover([i32] album) {
     player_load_cover(this, album)
   }
 
+  [mut effects(heap_alloc, channel)]
+  drainArtResults() {
+    [bool mut] more{true}
+    while(more) {
+      pick(this.artDone.tryReceive()) {
+        none {
+          more = false
+        }
+        some(result) {
+          this.applyArtResult(result)
+        }
+      }
+    }
+  }
+
+  [mut effects(heap_alloc)]
+  applyArtResult([ArtResult] result) {
+    [i32] album{this.library.findAlbum(result.albumKey.view())}
+    if(album < 0 || result.generation != this.artGeneration || this.library.albums[album].image != 0u64) {
+      if(result.imageHandle != 0u64) {
+        [Image] img{[handle] result.imageHandle}
+        img.free()
+      }
+      if(album >= 0 && result.generation == this.artGeneration) {
+        this.library.albums[album].imagePending = false
+      }
+      return()
+    }
+    this.library.albums[album].imagePending = false
+    if(result.needsDownload) {
+      [String] location{this.library.albums[album].artLocation}
+      if(location.view().startsWith(stringFrom("http").view())) {
+        [u64] request{http_download(location, String{}, this.coverCachePath(album))}
+        this.trackRequest(request, RequestKind.coverDownload, this.library.albums[album].key)
+      }
+      return()
+    }
+    if(result.imageHandle != 0u64) {
+      this.useCover(album, Image{[handle] result.imageHandle}, result.accent)
+    }
+  }
+
   [mut effects(none)]
-  useCover([i32] album, [Image] image) {
-    player_use_cover(this, album, image)
+  useCover([i32] album, [Image] image, [u64] accent) {
+    player_use_cover(this, album, image, accent)
   }
 
   [String effects(heap_alloc)]
@@ -1183,22 +1230,22 @@ Lur() {
     playlist_follow_playback(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawPlaylist() {
     playlist_draw(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawListHeader([i32] shownAt, [f64] top) {
     playlist_draw_header(this, shownAt, top)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawCover([i32] album, [f64] x, [f64] y, [f64] size) {
     playlist_draw_cover(this, album, x, y, size)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawRow([i32] r, [f64] x, [f64] y, [f64] width, [f64] height, [u64] lcdNow) {
     playlist_draw_row(this, r, x, y, width, height, lcdNow)
   }
@@ -1214,7 +1261,7 @@ Lur() {
   }
 
   // --- Drawing: the sources panel -----------------------------------------------------------------------------
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawSources() {
     sources_draw(this)
   }
@@ -1234,12 +1281,12 @@ Lur() {
     sources_nav_row_back(this, x, y, width, height, key, playing, accent)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawSourceSection([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
     return(sources_draw_section(this, s, x, top, width, clipTop, clipBottom))
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawNavPlaylists([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
     return(sources_draw_nav_playlists(this, s, x, top, width, clipTop, clipBottom))
   }
@@ -1254,24 +1301,24 @@ Lur() {
     return(sources_letter_in(this, from, to, name))
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawNavAlbums([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
     return(sources_draw_nav_albums(this, s, x, top, width, clipTop, clipBottom))
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawNavAlbum([i32] a, [f64] x, [f64] top, [f64] width, [f64] indent, [f64] clipTop, [f64] clipBottom) {
     return(sources_draw_nav_album(this, a, x, top, width, indent, clipTop, clipBottom))
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawNavArtists([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
     return(sources_draw_nav_artists(this, s, x, top, width, clipTop, clipBottom))
   }
 
   // --- Drawing: overlays --------------------------------------------------------------------------------------
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawPickerAndMenu() {
     overlays_draw_picker_and_menu(this)
   }
@@ -1282,7 +1329,7 @@ Lur() {
     overlays_draw_menu(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawPicker() {
     overlays_draw_picker(this)
   }
@@ -1292,7 +1339,7 @@ Lur() {
     return(overlays_picker_count(this, s))
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   drawPickerCard([i32] i, [f64] x, [f64] y, [f64] width, [f64] height) {
     overlays_draw_picker_card(this, i, x, y, width, height)
   }
@@ -1578,7 +1625,7 @@ Lur() {
   }
 
   // An HTTP request ended: which one it was says what the body holds.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   httpDone([u64] request, [i32] status, [String] body) {
     [f64] began{clock_ms()}
     this.httpAnswer(request, status, body)
@@ -1595,7 +1642,7 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   httpAnswer([u64] request, [i32] status, [String] body) {
     [mut] at{-1}
     for([i32 mut] i{0}; i < this.requests.count(); ++i) {
@@ -1630,12 +1677,21 @@ Lur() {
       return()
     }
     if(kind == RequestKind.coverDownload) {
-      // A cover arrived in the cache.
+      // A cover arrived in the cache: ask the artwork worker to decode it off the UI thread.
       [i32] album{this.library.findAlbum(key.view())}
       if(ok && album >= 0) {
-        [Image] image{load_image(this.coverCachePath(album))}
-        if(image.loaded()) {
-          this.useCover(album, image)
+        [ArtJob mut] job{ArtJob{}}
+        job.albumKey = this.library.albums[album].key
+        job.artLocation = this.library.albums[album].artLocation
+        job.cachePath = this.coverCachePath(album)
+        job.generation = this.artGeneration
+        job.isRemote = true
+        job.cacheOnly = true
+        if(!this.artJobs.trySend(job)) {
+          this.library.albums[album].imageTried = false
+          this.library.albums[album].imagePending = false
+        } else {
+          this.library.albums[album].imagePending = true
         }
       }
       return()
@@ -2580,7 +2636,7 @@ Lur() {
   }
 
   // One event; returns false when the app should end.
-  [bool mut effects(heap_alloc)]
+  [bool mut effects(heap_alloc, channel)]
   handle([UiEvent] event) {
     [UiEventKind] kind{event.kind}
     // The pointer and the keys go to the window they happened in.
@@ -2704,9 +2760,13 @@ Lur() {
     if(kind == UiEventKind.http) {
       this.httpDone(event.widget, event.command, ui_event_text())
     }
+    if(kind == UiEventKind.wake) {
+      this.drainArtResults()
+    }
     if(kind == UiEventKind.other) {
       this.settingsEvent(event)
     }
+    this.drainArtResults()
     if(this.settings.requested) {
       this.settings.requested = false
       this.openSettings()

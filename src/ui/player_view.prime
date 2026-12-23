@@ -7,6 +7,7 @@ import /std/text/view/*
 import /std/math/*
 import /std/ui/native/*
 import /std/ui/canvas/*
+import /std/sync/*
 
 [effects(heap_alloc)]
 player_draw_titlebar([Lur mut] app) {
@@ -27,7 +28,7 @@ player_draw_titlebar([Lur mut] app) {
 }
 
 // The 160-point album art, and on it the visualiser chosen with the buttons that appear on hover.
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 player_draw_art([Lur mut] app) {
   [Painter] p{app.paint}
   [f64] x{12.0f64}
@@ -161,61 +162,41 @@ player_draw_placeholder_art([Lur] app, [f64] x, [f64] y, [f64] size, [u64] accen
   p.canvas.strokeCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.3f64, size * 0.02f64, with_alpha(lcd_of(accent), 0.5f64))
 }
 
-// Loads an album's cover the first time it is drawn: the file next to its tracks, the picture inside its first
-// file, or a download from its server.
-[effects(heap_alloc)]
+// Enqueues an album's cover load on the artwork worker the first time it is drawn.
+// Never performs blocking image decoding or embedded artwork extraction on the UI thread.
+[effects(heap_alloc, channel)]
 player_load_cover([Lur mut] app, [i32] album) {
   if(app.library.albums[album].imageTried) {
     return()
   }
-  app.library.albums[album].imageTried = true
-  [String] location{app.library.albums[album].artLocation}
-  if(location.view().startsWith(stringFrom("http").view())) {
-    [String] path{app.coverCachePath(album)}
-    [Image] cached{load_image(path)}
-    if(cached.loaded()) {
-      app.useCover(album, cached)
+  [ArtJob mut] job{ArtJob{}}
+  job.albumKey = app.library.albums[album].key
+  job.artLocation = app.library.albums[album].artLocation
+  job.cachePath = app.coverCachePath(album)
+  job.generation = app.artGeneration
+  if(job.artLocation.view().startsWith(stringFrom("http").view())) {
+    job.isRemote = true
+  } else {
+    if(app.library.albums[album].count > 0) {
+      [i32] first{app.library.trackOf(album, 0)}
+      job.firstTrackLocation = app.library.tracks[first].location
+    }
+    if(job.artLocation.count() == 0 && job.firstTrackLocation.count() == 0) {
+      app.library.albums[album].imageTried = true
       return()
     }
-    [u64] request{http_download(location, String{}, path)}
-    app.trackRequest(request, RequestKind.coverDownload, app.library.albums[album].key)
+  }
+  if(!app.artJobs.trySend(job)) {
     return()
   }
-  [mut] image{load_image(location)}
-  if(!image.loaded() && location.count() > 0) {
-    [StringView] full{location.view()}
-    [i32] slash{full.lastIndexOf(stringFrom("/").view())}
-    if(slash >= 0) {
-      [String] folder{full.slice(0, slash + 1).toOwned()}
-      image = load_image(folder + stringFrom("cover.jpg"))
-      if(!image.loaded()) {
-        image = load_image(folder + stringFrom("folder.jpg"))
-      }
-      if(!image.loaded()) {
-        image = load_image(folder + stringFrom("Folder.jpg"))
-      }
-      if(!image.loaded()) {
-        image = load_image(folder + stringFrom("front.jpg"))
-      }
-    }
-  }
-  if(!image.loaded() && app.library.albums[album].count > 0) {
-    [i32] first{app.library.trackOf(album, 0)}
-    [String] path{app.coverCachePath(album)}
-    if(media_artwork(app.library.tracks[first].location, path)) {
-      image = load_image(path)
-    }
-  }
-  if(image.loaded()) {
-    app.useCover(album, image)
-  }
+  app.library.albums[album].imageTried = true
+  app.library.albums[album].imagePending = true
 }
 
 [effects(none)]
-player_use_cover([Lur mut] app, [i32] album, [Image] image) {
+player_use_cover([Lur mut] app, [i32] album, [Image] image, [u64] accent) {
   app.library.albums[album].image = image.handle
-  [u64] accent{image.accent()}
-  if(accent != 0) {
+  if(accent != 0u64) {
     app.library.albums[album].accent = legible_accent(accent)
   }
 }

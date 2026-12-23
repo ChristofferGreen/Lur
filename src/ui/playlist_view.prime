@@ -152,7 +152,7 @@ playlist_follow_playback([Lur mut] app) {
   }
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 playlist_draw([Lur mut] app) {
   [Painter] p{app.paint}
   [i32] shownAt{app.shownIndex()}
@@ -287,7 +287,7 @@ playlist_draw([Lur mut] app) {
   }
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 playlist_draw_header([Lur mut] app, [i32] shownAt, [f64] top) {
   [Painter] p{app.paint}
   [f64] y{top + 1.0f64}
@@ -340,7 +340,7 @@ playlist_draw_header([Lur mut] app, [i32] shownAt, [f64] top) {
 }
 
 // A cover `size` points square: the album's picture, or its colour while it has none.
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 playlist_draw_cover([Lur mut] app, [i32] album, [f64] x, [f64] y, [f64] size) {
   [Painter] p{app.paint}
   if(album < 0) {
@@ -356,7 +356,7 @@ playlist_draw_cover([Lur mut] app, [i32] album, [f64] x, [f64] y, [f64] size) {
   p.frame(x, y, size, size, 0x2a2d33ffu64)
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 playlist_draw_row([Lur mut] app, [i32] r, [f64] x, [f64] y, [f64] width, [f64] height, [u64] lcdNow) {
   [Painter] p{app.paint}
   [ListRow] row{app.rows[r]}
