@@ -121,30 +121,29 @@ Lur() {
   [vector<i32> mut] plexShelfAsked{vector<i32>()}
   [i32 mut] jellyfinAsked{0}
   [bool mut] plexSorted{true}
-  // How the seek bar looks, chosen in its context menu (a right click on it): the waveform's style (0 bars, 1 blocks,
-  // 2 filled, 3 a line, 4 none), whether it is mirrored about the middle or rises from the bottom, whether the bars
-  // at the handle move with the music, the colour of the played part (0 the album's, 1 green, 2 amber, 3 ice,
-  // 4 white), whether the handle counts down, and whether pointing at the bar shows the time there.
-  [i32 mut] seekStyle{0}
+  // How the seek bar looks, chosen in its context menu (a right click on it): the waveform's style,
+  // whether it is mirrored about the middle or rises from the bottom, whether the bars
+  // at the handle move with the music, the colour of the played part,
+  // whether the handle counts down, and whether pointing at the bar shows the time there.
+  [SeekStyle mut] seekStyle{SeekStyle.bars}
   [bool mut] seekMirror{true}
   [bool mut] seekLive{true}
-  [i32 mut] seekColor{0}
+  [SeekColor mut] seekColor{SeekColor.album}
   [bool mut] seekRemaining{false}
   [bool mut] seekTip{true}
-  // What the bar shows of a track that has no waveform (a stream, or the style None): 0 a thin line with the
-  // times beside it, 1 the played part filled, 2 a ruler of the track's time, 3 segments, 4 nothing.
-  [i32 mut] seekBare{0}
+  // What the bar shows of a track that has no waveform (a stream, or the style None).
+  [SeekBare mut] seekBare{SeekBare.thinLine}
   // Whether the track has no waveform to wait for: a stream, or a file that could not be read. It stays as the
   // last track left it while nothing plays (and over a relaunch), so the bar does not change its shape for that.
   [bool mut] waveNone{false}
   [u64 mut] seekMenu{0u64}
   // What Lur tells the Plex server of playback (see "Telling Plex what plays"): the track it last told of, which
-  // start of it (startTrack counts them), and in which state (0 none, 1 playing, 2 paused, 3 stopped); when it
+  // start of it (startTrack counts them), and in which state; when it
   // told; how far that track had got and how long it is; whether it played to its end. `halted` is Stop, which
   // leaves the player paused.
   [String mut] toldKey{String{}}
   [i32 mut] toldSerial{0}
-  [i32 mut] toldState{0}
+  [TimelineState mut] toldState{TimelineState.none}
   [f64 mut] toldAt{0.0f64}
   [f64 mut] toldSeconds{0.0f64}
   [f64 mut] toldLength{0.0f64}
@@ -199,8 +198,8 @@ Lur() {
   [vector<String> mut] openKeys{vector<String>()}
   [bool mut] pickerOpen{false}
   [bool mut] menuOpen{false}
-  // 0 nothing, 1 the filter field, 2 the playlist name being renamed.
-  [i32 mut] focus{0}
+  // Which text field in the main window has keyboard focus.
+  [InputFocus mut] focus{InputFocus.none}
   [String mut] filter{String{}}
   [String mut] renameText{String{}}
   [i32 mut] vizMode{0}
@@ -247,7 +246,7 @@ Lur() {
   [String mut] jellyfinUser{String{}}
   // Requests in flight: their handle, what they are for, and a key (a playlist id).
   [vector<u64> mut] requests{vector<u64>()}
-  [vector<i32> mut] requestKinds{vector<i32>()}
+  [vector<RequestKind> mut] requestKinds{vector<RequestKind>()}
   [vector<String> mut] requestKeys{vector<String>()}
   [u64 mut] scan{0}
   [vector<Track> mut] scanned{vector<Track>()}
@@ -315,7 +314,7 @@ Lur() {
   // Reading a server's library. It is asked for a page at a time, so that the window never waits on one long
   // answer: the questions wait in line (`jobs`, from `jobNext` on) and two are under way at a time. Every reading
   // of a source has a number (`plexRun`, `jellyfinRun`), and an answer to an earlier reading is ignored.
-  [vector<i32> mut] jobKinds{vector<i32>()}
+  [vector<RequestKind> mut] jobKinds{vector<RequestKind>()}
   [vector<String> mut] jobKeys{vector<String>()}
   [vector<String> mut] jobUrls{vector<String>()}
   [i32 mut] jobNext{0}
@@ -570,7 +569,7 @@ Lur() {
       return()
     }
     this.renameText = this.playlists[at].name
-    this.focus = 2
+    this.focus = InputFocus.rename
     this.menuOpen = false
   }
 
@@ -582,7 +581,7 @@ Lur() {
       this.playlists[at].name = name
       this.dirty = true
     }
-    this.focus = 0
+    this.focus = InputFocus.none
   }
 
   [mut effects(heap_alloc)]
@@ -1009,7 +1008,7 @@ Lur() {
         if(!this.plexPolling && now >= this.plexPollAt) {
           this.plexPolling = true
           this.trackRequest(http_get(this.plexTv() + stringFrom("/api/v2/pins/") + own(this.plexPinId),
-                                     this.plexTvHeaders()), 16, stringFromI32(this.plexSignRun))
+                                     this.plexTvHeaders()), RequestKind.plexSignPoll, stringFromI32(this.plexSignRun))
         }
       }
     }
@@ -1276,7 +1275,7 @@ Lur() {
         return()
       }
       [u64] request{http_download(location, String{}, path)}
-      this.trackRequest(request, 3, this.library.albums[album].key)
+      this.trackRequest(request, RequestKind.coverDownload, this.library.albums[album].key)
       return()
     }
     [mut] image{load_image(location)}
@@ -1504,11 +1503,11 @@ Lur() {
     [f64] pitch{barWidth + 1.0f64}
     [f64] middle{y + height / 2.0f64}
     [f64] floor{y + height - 3.0f64}
-    [i32] style{this.seekStyle}
+    [SeekStyle] style{this.seekStyle}
     // The track's own loudness, if it could be read and the style shows it.
     [bool] outlined{this.seekOutlined()}
     [u64 mut] quiet{0x343941ffu64}
-    if(style == 3) {
+    if(style == SeekStyle.line) {
       quiet = 0x565c68ffu64
     }
     if(!outlined && this.seekBareNow()) {
@@ -1560,7 +1559,7 @@ Lur() {
       if(i < bars - 1) {
         after = tall[i + 1]
       }
-      if(style == 2) {
+      if(style == SeekStyle.filled) {
         // Filled: no gaps (the halves overlap a little, so no seam shows), and each bar leans towards its
         // neighbours, so the outline runs on.
         [f64] left{0.75f64 * h + 0.25f64 * before}
@@ -1572,7 +1571,7 @@ Lur() {
           p.rect(bx + pitch / 2.0f64, this.seekTop(right, middle, floor), pitch / 2.0f64 + 0.6f64, right, shade[i])
         }
       } else {
-        if(style == 3) {
+        if(style == SeekStyle.line) {
           // A line from bar to bar, along the top and (mirrored) the bottom.
           if(i > 0 && (h > 0.0f64 || before > 0.0f64)) {
             [f64] fromX{bx - pitch + barWidth / 2.0f64}
@@ -1591,7 +1590,7 @@ Lur() {
         }
       }
     }
-    if(style == 1) {
+    if(style == SeekStyle.blocks) {
       // Blocks: the bars cut into segments, by lines of the well's own black.
       for([i32 mut] k{0}; k < 9; ++k) {
         if(this.seekMirror) {
@@ -1634,12 +1633,12 @@ Lur() {
     [f64] span{width - 2.0f64}
     // Where the playhead is: the line in the handle.
     [f64] played{span * fraction}
-    if(this.seekBare == 1 && this.current >= 0 && played > 0.5f64) {
+    if(this.seekBare == SeekBare.filled && this.current >= 0 && played > 0.5f64) {
       p.canvas.gradient(x + 1.0f64, y + 2.0f64, played, height - 4.0f64, 0.0f64, with_alpha(accent, 0.5f64), with_alpha(accent, 0.2f64),
                         true)
       p.rect(x + 1.0f64, y + 2.0f64, played, 1.0f64, with_alpha(accent, 0.75f64))
     }
-    if(this.seekBare == 2 && duration > 0.0f64) {
+    if(this.seekBare == SeekBare.ruler && duration > 0.0f64) {
       // A tick at every step of time, a taller one at every greater step; the steps are as fine as leaves the
       // ticks five units apart.
       [f64] perSecond{span / duration}
@@ -1681,7 +1680,7 @@ Lur() {
         p.rect(tx - 0.5f64, this.seekTop(tall, middle, floor), 1.0f64, tall, ink)
       }
     }
-    if(this.seekBare == 3) {
+    if(this.seekBare == SeekBare.segments) {
       [i32] count{40}
       [f64] inner{width - 8.0f64}
       [f64] pitch{inner / convert<f64>(count)}
@@ -1782,107 +1781,153 @@ Lur() {
   // The colour of the played part of the seek bar and of its handle's glow.
   [u64 effects(heap_alloc)]
   seekAccent() {
-    if(this.seekColor == 1) {
+    if(this.seekColor == SeekColor.green) {
       return(0x7ed957ffu64)
     }
-    if(this.seekColor == 2) {
+    if(this.seekColor == SeekColor.amber) {
       return(0xffb347ffu64)
     }
-    if(this.seekColor == 3) {
+    if(this.seekColor == SeekColor.ice) {
       return(0x6fd3ffffu64)
     }
-    if(this.seekColor == 4) {
+    if(this.seekColor == SeekColor.white) {
       return(0xe6e9eeffu64)
     }
     return(this.accent())
   }
 
   // The seek bar's context menu, the system's (it would not fit in the player's window): made when first asked
-  // for, its check marks set each time. Its items are the commands 41 to 58 and 60 to 64 of `runCommand`.
+  // for, its check marks set each time. Its items are the seek `CommandId` values dispatched by `runCommand`.
   [mut effects(heap_alloc)]
   openSeekMenu([f64] x, [f64] y) {
     if(this.seekMenu == 0u64) {
       [u64] menu{ps_ui_menu_create("Seek Bar")}
-      ps_ui_menu_add_item(menu, "Waveform", "", 40)
-      ps_ui_menu_set_enabled(menu, 40, false)
-      ps_ui_menu_add_item(menu, "Bars", "", 41)
-      ps_ui_menu_add_item(menu, "Blocks", "", 42)
-      ps_ui_menu_add_item(menu, "Filled", "", 43)
-      ps_ui_menu_add_item(menu, "Line", "", 44)
-      ps_ui_menu_add_item(menu, "None", "", 45)
+      ps_ui_menu_add_item(menu, "Waveform", "", command_id_code(CommandId.seekHeaderWaveform))
+      ps_ui_menu_set_enabled(menu, command_id_code(CommandId.seekHeaderWaveform), false)
+      ps_ui_menu_add_item(menu, "Bars", "", command_id_code(CommandId.seekStyleBars))
+      ps_ui_menu_add_item(menu, "Blocks", "", command_id_code(CommandId.seekStyleBlocks))
+      ps_ui_menu_add_item(menu, "Filled", "", command_id_code(CommandId.seekStyleFilled))
+      ps_ui_menu_add_item(menu, "Line", "", command_id_code(CommandId.seekStyleLine))
+      ps_ui_menu_add_item(menu, "None", "", command_id_code(CommandId.seekStyleNone))
       ps_ui_menu_add_separator(menu)
-      ps_ui_menu_add_item(menu, "Mirrored", "", 46)
-      ps_ui_menu_add_item(menu, "Live Spectrum at the Handle", "", 47)
+      ps_ui_menu_add_item(menu, "Mirrored", "", command_id_code(CommandId.seekMirror))
+      ps_ui_menu_add_item(menu, "Live Spectrum at the Handle", "", command_id_code(CommandId.seekLive))
       ps_ui_menu_add_separator(menu)
-      ps_ui_menu_add_item(menu, "Without a Waveform", "", 59)
-      ps_ui_menu_set_enabled(menu, 59, false)
-      ps_ui_menu_add_item(menu, "Thin Line", "", 60)
-      ps_ui_menu_add_item(menu, "Filled Progress", "", 61)
-      ps_ui_menu_add_item(menu, "Ruler", "", 62)
-      ps_ui_menu_add_item(menu, "Segments", "", 63)
-      ps_ui_menu_add_item(menu, "Empty", "", 64)
+      ps_ui_menu_add_item(menu, "Without a Waveform", "", command_id_code(CommandId.seekHeaderBare))
+      ps_ui_menu_set_enabled(menu, command_id_code(CommandId.seekHeaderBare), false)
+      ps_ui_menu_add_item(menu, "Thin Line", "", command_id_code(CommandId.seekBareThinLine))
+      ps_ui_menu_add_item(menu, "Filled Progress", "", command_id_code(CommandId.seekBareFilled))
+      ps_ui_menu_add_item(menu, "Ruler", "", command_id_code(CommandId.seekBareRuler))
+      ps_ui_menu_add_item(menu, "Segments", "", command_id_code(CommandId.seekBareSegments))
+      ps_ui_menu_add_item(menu, "Empty", "", command_id_code(CommandId.seekBareEmpty))
       ps_ui_menu_add_separator(menu)
-      ps_ui_menu_add_item(menu, "Colour", "", 49)
-      ps_ui_menu_set_enabled(menu, 49, false)
-      ps_ui_menu_add_item(menu, "Album Art", "", 50)
-      ps_ui_menu_add_item(menu, "Green", "", 51)
-      ps_ui_menu_add_item(menu, "Amber", "", 52)
-      ps_ui_menu_add_item(menu, "Ice", "", 53)
-      ps_ui_menu_add_item(menu, "White", "", 54)
+      ps_ui_menu_add_item(menu, "Colour", "", command_id_code(CommandId.seekHeaderColor))
+      ps_ui_menu_set_enabled(menu, command_id_code(CommandId.seekHeaderColor), false)
+      ps_ui_menu_add_item(menu, "Album Art", "", command_id_code(CommandId.seekColorAlbum))
+      ps_ui_menu_add_item(menu, "Green", "", command_id_code(CommandId.seekColorGreen))
+      ps_ui_menu_add_item(menu, "Amber", "", command_id_code(CommandId.seekColorAmber))
+      ps_ui_menu_add_item(menu, "Ice", "", command_id_code(CommandId.seekColorIce))
+      ps_ui_menu_add_item(menu, "White", "", command_id_code(CommandId.seekColorWhite))
       ps_ui_menu_add_separator(menu)
-      ps_ui_menu_add_item(menu, "Time Elapsed", "", 55)
-      ps_ui_menu_add_item(menu, "Time Remaining", "", 56)
-      ps_ui_menu_add_item(menu, "Time Under the Pointer", "", 57)
+      ps_ui_menu_add_item(menu, "Time Elapsed", "", command_id_code(CommandId.seekTimeElapsed))
+      ps_ui_menu_add_item(menu, "Time Remaining", "", command_id_code(CommandId.seekTimeRemaining))
+      ps_ui_menu_add_item(menu, "Time Under the Pointer", "", command_id_code(CommandId.seekTimeTip))
       ps_ui_menu_add_separator(menu)
-      ps_ui_menu_add_item(menu, "Reset to Defaults", "", 58)
+      ps_ui_menu_add_item(menu, "Reset to Defaults", "", command_id_code(CommandId.seekResetDefaults))
       this.seekMenu = menu
     }
-    for([i32 mut] i{0}; i < 5; ++i) {
-      ps_ui_menu_set_checked(this.seekMenu, 41 + i, this.seekStyle == i)
-      ps_ui_menu_set_checked(this.seekMenu, 50 + i, this.seekColor == i)
-      ps_ui_menu_set_checked(this.seekMenu, 60 + i, this.seekBare == i)
-    }
-    ps_ui_menu_set_checked(this.seekMenu, 46, this.seekMirror)
-    ps_ui_menu_set_checked(this.seekMenu, 47, this.seekLive)
-    ps_ui_menu_set_checked(this.seekMenu, 55, !this.seekRemaining)
-    ps_ui_menu_set_checked(this.seekMenu, 56, this.seekRemaining)
-    ps_ui_menu_set_checked(this.seekMenu, 57, this.seekTip)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekStyleBars), this.seekStyle == SeekStyle.bars)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekStyleBlocks), this.seekStyle == SeekStyle.blocks)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekStyleFilled), this.seekStyle == SeekStyle.filled)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekStyleLine), this.seekStyle == SeekStyle.line)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekStyleNone), this.seekStyle == SeekStyle.none)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekColorAlbum), this.seekColor == SeekColor.album)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekColorGreen), this.seekColor == SeekColor.green)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekColorAmber), this.seekColor == SeekColor.amber)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekColorIce), this.seekColor == SeekColor.ice)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekColorWhite), this.seekColor == SeekColor.white)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekBareThinLine), this.seekBare == SeekBare.thinLine)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekBareFilled), this.seekBare == SeekBare.filled)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekBareRuler), this.seekBare == SeekBare.ruler)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekBareSegments), this.seekBare == SeekBare.segments)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekBareEmpty), this.seekBare == SeekBare.empty)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekMirror), this.seekMirror)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekLive), this.seekLive)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekTimeElapsed), !this.seekRemaining)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekTimeRemaining), this.seekRemaining)
+    ps_ui_menu_set_checked(this.seekMenu, command_id_code(CommandId.seekTimeTip), this.seekTip)
     this.paint.canvas.popupMenu(this.seekMenu, x, y)
   }
 
   // A choice from the seek bar's menu.
   [mut effects(heap_alloc)]
-  seekMenuCommand([i32] command) {
-    if(command >= 41 && command <= 45) {
-      this.seekStyle = command - 41
+  seekMenuCommand([CommandId] command) {
+    if(command == CommandId.seekStyleBars) {
+      this.seekStyle = SeekStyle.bars
     }
-    if(command == 46) {
+    if(command == CommandId.seekStyleBlocks) {
+      this.seekStyle = SeekStyle.blocks
+    }
+    if(command == CommandId.seekStyleFilled) {
+      this.seekStyle = SeekStyle.filled
+    }
+    if(command == CommandId.seekStyleLine) {
+      this.seekStyle = SeekStyle.line
+    }
+    if(command == CommandId.seekStyleNone) {
+      this.seekStyle = SeekStyle.none
+    }
+    if(command == CommandId.seekMirror) {
       this.seekMirror = !this.seekMirror
     }
-    if(command == 47) {
+    if(command == CommandId.seekLive) {
       this.seekLive = !this.seekLive
     }
-    if(command >= 50 && command <= 54) {
-      this.seekColor = command - 50
+    if(command == CommandId.seekColorAlbum) {
+      this.seekColor = SeekColor.album
     }
-    if(command == 55) {
+    if(command == CommandId.seekColorGreen) {
+      this.seekColor = SeekColor.green
+    }
+    if(command == CommandId.seekColorAmber) {
+      this.seekColor = SeekColor.amber
+    }
+    if(command == CommandId.seekColorIce) {
+      this.seekColor = SeekColor.ice
+    }
+    if(command == CommandId.seekColorWhite) {
+      this.seekColor = SeekColor.white
+    }
+    if(command == CommandId.seekTimeElapsed) {
       this.seekRemaining = false
     }
-    if(command == 56) {
+    if(command == CommandId.seekTimeRemaining) {
       this.seekRemaining = true
     }
-    if(command == 57) {
+    if(command == CommandId.seekTimeTip) {
       this.seekTip = !this.seekTip
     }
-    if(command >= 60 && command <= 64) {
-      this.seekBare = command - 60
+    if(command == CommandId.seekBareThinLine) {
+      this.seekBare = SeekBare.thinLine
     }
-    if(command == 58) {
-      this.seekBare = 0
-      this.seekStyle = 0
+    if(command == CommandId.seekBareFilled) {
+      this.seekBare = SeekBare.filled
+    }
+    if(command == CommandId.seekBareRuler) {
+      this.seekBare = SeekBare.ruler
+    }
+    if(command == CommandId.seekBareSegments) {
+      this.seekBare = SeekBare.segments
+    }
+    if(command == CommandId.seekBareEmpty) {
+      this.seekBare = SeekBare.empty
+    }
+    if(command == CommandId.seekResetDefaults) {
+      this.seekBare = SeekBare.thinLine
+      this.seekStyle = SeekStyle.bars
       this.seekMirror = true
       this.seekLive = true
-      this.seekColor = 0
+      this.seekColor = SeekColor.album
       this.seekRemaining = false
       this.seekTip = true
     }
@@ -1937,20 +1982,20 @@ Lur() {
   // Whether the track's waveform is what the bar shows: it could be read, and the style is not None.
   [bool effects(none)]
   seekOutlined() {
-    return(this.wave.count() == wave_bars() && this.seekStyle != 4)
+    return(this.wave.count() == wave_bars() && this.seekStyle != SeekStyle.none)
   }
 
   // Whether the bar has no waveform to show and none to wait for: the track has none, or the style is None. A
   // file whose waveform is still being read is neither: its bar is the well, empty for that moment.
   [bool effects(none)]
   seekBareNow() {
-    return(this.seekStyle == 4 || this.waveNone)
+    return(this.seekStyle == SeekStyle.none || this.waveNone)
   }
 
   // Whether the bar is the thin line now: there is no waveform to show, and that is the look chosen for it.
   [bool effects(none)]
   seekThin() {
-    return(this.seekBare == 0 && this.seekBareNow())
+    return(this.seekBare == SeekBare.thinLine && this.seekBareNow())
   }
 
   // The playing track's length: what its tags or server say, else what the player found.
@@ -2122,7 +2167,7 @@ Lur() {
         this.ratingFlash = this.now + 1500.0f64
         return()
       }
-      this.trackRequest(request, 30, note)
+      this.trackRequest(request, RequestKind.plexRating, note)
       return()
     }
     [i32] at{this.ratedAt.getOr(key.view(), -1)}
@@ -2392,17 +2437,17 @@ Lur() {
     // The filter field and the ••• menu button.
     [f64] fieldWidth{526.0f64 - 40.0f64}
     p.well(12.0f64, 332.0f64, fieldWidth, 30.0f64, well_black())
-    if(this.focus == 1) {
+    if(this.focus == InputFocus.filter) {
       p.bevel(12.0f64, 332.0f64, fieldWidth, 30.0f64, popup_edge(), text_dim())
     }
     p.canvas.strokeCircle(27.5f64, 345.5f64, 4.2f64, 1.4f64, text_dim())
     p.canvas.line(30.6f64, 348.6f64, 33.8f64, 351.8f64, 1.4f64, text_dim())
-    if(this.filter.count() == 0 && this.focus != 1) {
+    if(this.filter.count() == 0 && this.focus != InputFocus.filter) {
       p.text(43.0f64, 351.5f64, 12.5f64, 400, text_dim(), stringFrom("Filter this playlist"))
     } else {
       [String] shownFilter{p.fit(this.filter, 12.5f64, 400, fieldWidth - 60.0f64)}
       p.text(43.0f64, 351.5f64, 12.5f64, 400, text_bright(), shownFilter)
-      if(this.focus == 1) {
+      if(this.focus == InputFocus.filter) {
         [f64] caret{43.0f64 + p.width(12.5f64, 400, shownFilter) + 1.0f64}
         p.rect(caret, 340.0f64, 1.0f64, 15.0f64, text_bright())
       }
@@ -2530,7 +2575,7 @@ Lur() {
       }
       meta = meta + clock_text(this.tracksDuration(tracks))
     }
-    if(this.focus == 2) {
+    if(this.focus == InputFocus.rename) {
       p.rect(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, lcd_black())
       p.frame(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, text_dim())
       [String] shownName{p.fit(this.renameText, 13.0f64, 600, 440.0f64)}
@@ -3496,11 +3541,11 @@ Lur() {
     this.pressedIndex = hit.index
     this.dragFromX = x
     this.dragFromY = y
-    if(this.focus != 0 && hit.kind != HitKind.filterField && hit.kind != HitKind.renameField) {
-      if(this.focus == 2) {
+    if(this.focus != InputFocus.none && hit.kind != HitKind.filterField && hit.kind != HitKind.renameField) {
+      if(this.focus == InputFocus.rename) {
         this.commitRename()
       }
-      this.focus = 0
+      this.focus = InputFocus.none
     }
     if(hit.kind == HitKind.seek && this.current >= 0) {
       this.seeking = true
@@ -3555,7 +3600,7 @@ Lur() {
       this.runMenu(hit.index)
     }
     if(hit.kind == HitKind.filterField) {
-      this.focus = 1
+      this.focus = InputFocus.filter
       // The clear button at the right end of the field.
       if(this.filter.count() > 0 && x > 12.0f64 + 486.0f64 - 26.0f64) {
         this.filter = String{}
@@ -3750,11 +3795,11 @@ Lur() {
     if(command) {
       return()
     }
-    if(this.focus == 1) {
+    if(this.focus == InputFocus.filter) {
       this.editText(key, false)
       return()
     }
-    if(this.focus == 2) {
+    if(this.focus == InputFocus.rename) {
       this.editText(key, true)
       return()
     }
@@ -3791,7 +3836,7 @@ Lur() {
       this.removeSelected()
     }
     if(key == 47 || key == 102) {
-      this.focus = 1
+      this.focus = InputFocus.filter
     }
   }
 
@@ -3804,12 +3849,12 @@ Lur() {
     }
     if(key == key_escape()) {
       if(renaming) {
-        this.focus = 0
+        this.focus = InputFocus.none
       } else {
         if(text.count() > 0) {
           this.filter = String{}
         } else {
-          this.focus = 0
+          this.focus = InputFocus.none
         }
       }
       return()
@@ -3818,7 +3863,7 @@ Lur() {
       if(renaming) {
         this.commitRename()
       } else {
-        this.focus = 0
+        this.focus = InputFocus.none
       }
       return()
     }
@@ -4120,7 +4165,7 @@ Lur() {
   // --- Sources ------------------------------------------------------------------------------------------------
 
   [mut effects(heap_alloc)]
-  trackRequest([u64] request, [i32] kind, [String] key) {
+  trackRequest([u64] request, [RequestKind] kind, [String] key) {
     if(request == 0) {
       return()
     }
@@ -4182,7 +4227,7 @@ Lur() {
       this.sources[1].serverMeta = stringFrom("Plex Media Server")
       // The first question finds out whether the server is there: it does not wait long.
       http_set_timeout(8.0f64)
-      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/"), this.plexHeaders()), 14, String{})
+      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/"), this.plexHeaders()), RequestKind.plexRoot, String{})
       http_set_timeout(30.0f64)
     }
     if(s == 2) {
@@ -4197,9 +4242,10 @@ Lur() {
       }
       this.sources[2].serverMeta = stringFrom("Jellyfin")
       http_set_timeout(8.0f64)
-      this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/System/Info/Public"), this.jellyfinHeaders()), 24,
-                        String{})
-      this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users/Me"), this.jellyfinHeaders()), 20, String{})
+      this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/System/Info/Public"), this.jellyfinHeaders()),
+                        RequestKind.jellyfinInfo, String{})
+      this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users/Me"), this.jellyfinHeaders()),
+                        RequestKind.jellyfinMe, String{})
       http_set_timeout(30.0f64)
     }
   }
@@ -4335,11 +4381,11 @@ Lur() {
     if(at < 0) {
       return()
     }
-    [i32] kind{this.requestKinds[at]}
+    [RequestKind] kind{this.requestKinds[at]}
     [String] key{this.requestKeys[at]}
-    this.lastKind = stringFromI32(kind)
+    this.lastKind = stringFromI32(request_kind_code(kind))
     [vector<u64> mut] keptRequests{vector<u64>()}
-    [vector<i32> mut] keptKinds{vector<i32>()}
+    [vector<RequestKind> mut] keptKinds{vector<RequestKind>()}
     [vector<String> mut] keptKeys{vector<String>()}
     for([i32 mut] i{0}; i < this.requests.count(); ++i) {
       if(i != at) {
@@ -4352,19 +4398,19 @@ Lur() {
     this.requestKinds = keptKinds
     this.requestKeys = keptKeys
     [bool] ok{status >= 200 && status < 300}
-    if(kind == 30) {
+    if(kind == RequestKind.plexRating) {
       this.ratingAnswer(key, ok)
       return()
     }
-    if(kind == 38) {
+    if(kind == RequestKind.plexTimeline) {
       this.plexTold(key, status)
       return()
     }
-    if(kind == 39) {
+    if(kind == RequestKind.plexMetadata) {
       this.plexCounted(key, ok, body)
       return()
     }
-    if(kind == 3) {
+    if(kind == RequestKind.coverDownload) {
       // A cover arrived in the cache.
       [i32] album{this.library.findAlbum(key.view())}
       if(ok && album >= 0) {
@@ -4375,27 +4421,27 @@ Lur() {
       }
       return()
     }
-    if(kind >= 15 && kind <= 18) {
+    if(request_kind_is_plex_sign(kind)) {
       this.plexSignAnswer(kind, key, ok, status, body)
       return()
     }
-    [bool] job{job_kind(kind)}
+    [bool] job{request_kind_is_job(kind)}
     if(job) {
       this.jobsFlying = this.jobsFlying - 1
     }
-    if(kind == 40) {
+    if(kind == RequestKind.plexGenresPage) {
       this.plexGenrePage(key, ok, body)
     }
-    if(kind == 11 || kind == 13 || kind == 19) {
+    if(kind == RequestKind.plexLibraryPage || kind == RequestKind.plexPlaylistPage || kind == RequestKind.plexShelfCount) {
       this.plexPage(kind, key, ok, status, body)
     } else {
-      if(kind == 21 || kind == 23) {
+      if(kind == RequestKind.jellyfinLibraryPage || kind == RequestKind.jellyfinPlaylistPage) {
         this.jellyfinPage(kind, key, ok, status, body)
       } else {
-        if(kind >= 10 && kind < 20) {
+        if(request_kind_is_plex_answer(kind)) {
           this.plexAnswer(kind, key, ok, status, body)
         }
-        if(kind >= 20 && kind < 30) {
+        if(request_kind_is_jellyfin_answer(kind)) {
           this.jellyfinAnswer(kind, key, ok, status, body)
         }
       }
@@ -4458,7 +4504,7 @@ Lur() {
 
   // Puts a question to a server in line: `kind` says which answer it is, `key` what it is about.
   [mut effects(heap_alloc)]
-  enqueue([i32] kind, [String copy] key, [String copy] url) {
+  enqueue([RequestKind] kind, [String copy] key, [String copy] url) {
     this.jobKinds.push(kind)
     this.jobKeys.push(key)
     this.jobUrls.push(url)
@@ -4468,12 +4514,12 @@ Lur() {
   [mut effects(heap_alloc)]
   pumpJobs() {
     while(this.jobsFlying < 2 && this.jobNext < this.jobUrls.count()) {
-      [i32] kind{this.jobKinds[this.jobNext]}
+      [RequestKind] kind{this.jobKinds[this.jobNext]}
       [String] key{this.jobKeys[this.jobNext]}
       [String] url{this.jobUrls[this.jobNext]}
       this.jobNext = this.jobNext + 1
       [mut] headers{this.jellyfinHeaders()}
-      if(kind < 20 || kind == 40) {
+      if(request_kind_uses_plex_headers(kind)) {
         headers = this.plexHeaders()
       }
       [u64] request{http_get(url, headers)}
@@ -4483,7 +4529,7 @@ Lur() {
       }
     }
     if(this.jobNext > 0 && this.jobNext >= this.jobUrls.count()) {
-      this.jobKinds = vector<i32>()
+      this.jobKinds = vector<RequestKind>()
       this.jobKeys = vector<String>()
       this.jobUrls = vector<String>()
       this.jobNext = 0
@@ -4505,12 +4551,12 @@ Lur() {
     if(s == 0) {
       return()
     }
-    [vector<i32> mut] kinds{vector<i32>()}
+    [vector<RequestKind> mut] kinds{vector<RequestKind>()}
     [vector<String> mut] keys{vector<String>()}
     [vector<String> mut] urls{vector<String>()}
     for([i32 mut] i{this.jobNext}; i < this.jobUrls.count(); ++i) {
-      [i32] kind{this.jobKinds[i]}
-      if(kind / 10 != s) {
+      [RequestKind] kind{this.jobKinds[i]}
+      if(request_kind_code(kind) / 10 != s) {
         kinds.push(kind)
         keys.push(this.jobKeys[i])
         urls.push(this.jobUrls[i])
@@ -4550,7 +4596,7 @@ Lur() {
       this.plexShelfAsked[at] = start + page_size()
     }
     this.plexPagesLeft = this.plexPagesLeft + 1
-    this.enqueue(11, key, url)
+    this.enqueue(RequestKind.plexLibraryPage, key, url)
   }
 
   // Asks a server for the tracks of playlist `id` (Lur's id of it) from `start` on.
@@ -4574,7 +4620,7 @@ Lur() {
       url = url + stringFromI32(start)
       url.append("&X-Plex-Container-Size=")
       url = url + stringFromI32(page_size())
-      this.enqueue(13, key, url)
+      this.enqueue(RequestKind.plexPlaylistPage, key, url)
     }
     if(playlist.source == SourceKind.jellyfin && this.jellyfinUser.count() > 0) {
       [mut] key{stringFromI32(this.jellyfinRun)}
@@ -4591,7 +4637,7 @@ Lur() {
       url = url + stringFromI32(start)
       url.append("&Limit=")
       url = url + stringFromI32(page_size())
-      this.enqueue(23, key, url)
+      this.enqueue(RequestKind.jellyfinPlaylistPage, key, url)
     }
   }
 
@@ -4656,21 +4702,21 @@ Lur() {
     }
   }
 
-  // An answer to a page of the Plex library (11), to a page of a playlist (13), or to how much a library that is
-  // left out holds (19).
+  // An answer to a page of the Plex library, to a page of a playlist, or to how much a library that is
+  // left out holds.
   [mut effects(heap_alloc)]
-  plexPage([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  plexPage([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [StringView] parts{key.view()}
     if(part_number(parts, 0) != this.plexRun) {
       return()
     }
-    if(kind == 13) {
+    if(kind == RequestKind.plexPlaylistPage) {
       this.playlistPage(SourceKind.plex, parts, ok, body)
       return()
     }
     [i32] shelf{part_number(parts, 1)}
     [i32] at{this.plexShelfAt(shelf)}
-    if(kind == 19) {
+    if(kind == RequestKind.plexShelfCount) {
       if(ok && at >= 0) {
         [Document] counted{parse(body.view())}
         [i32] holder{counted.get(counted.root(), stringFrom("MediaContainer").view())}
@@ -4830,7 +4876,7 @@ Lur() {
       this.jellyfinAsked = start + page_size()
     }
     this.jellyfinPagesLeft = this.jellyfinPagesLeft + 1
-    this.enqueue(21, key, url)
+    this.enqueue(RequestKind.jellyfinLibraryPage, key, url)
   }
 
   [mut effects(heap_alloc)]
@@ -4852,14 +4898,14 @@ Lur() {
     }
   }
 
-  // An answer to a page of the Jellyfin library (21) or of a playlist (23).
+  // An answer to a page of the Jellyfin library or of a playlist.
   [mut effects(heap_alloc)]
-  jellyfinPage([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  jellyfinPage([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [StringView] parts{key.view()}
     if(part_number(parts, 0) != this.jellyfinRun) {
       return()
     }
-    if(kind == 23) {
+    if(kind == RequestKind.jellyfinPlaylistPage) {
       this.playlistPage(SourceKind.jellyfin, parts, ok, body)
       return()
     }
@@ -4944,7 +4990,7 @@ Lur() {
   }
 
   [mut effects(heap_alloc)]
-  plexAnswer([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  plexAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     if(!ok) {
       this.sourceFailed(1, status)
       return()
@@ -4955,20 +5001,21 @@ Lur() {
       return()
     }
     [i32] container{doc.get(doc.root(), stringFrom("MediaContainer").view())}
-    if(kind == 14 && container < 0) {
+    if(kind == RequestKind.plexRoot && container < 0) {
       this.sourceFailed(1, -1)
       return()
     }
-    if(kind == 14) {
+    if(kind == RequestKind.plexRoot) {
       [i32] name{doc.get(container, stringFrom("friendlyName").view())}
       if(name >= 0) {
         this.sources[1].server = doc.text(name).toOwned()
       }
-      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/library/sections"), this.plexHeaders()), 10, String{})
-      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/playlists?playlistType=audio"), this.plexHeaders()), 12,
-                        String{})
+      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/library/sections"), this.plexHeaders()),
+                        RequestKind.plexSections, String{})
+      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/playlists?playlistType=audio"), this.plexHeaders()),
+                        RequestKind.plexPlaylists, String{})
     }
-    if(kind == 10) {
+    if(kind == RequestKind.plexSections) {
       // The music libraries: those in use are read, a page at a time; the others are asked how much they hold.
       [i32] directories{doc.get(container, stringFrom("Directory").view())}
       [mut] node{doc.firstChild(directories)}
@@ -5027,7 +5074,7 @@ Lur() {
       }
       this.settingsLaidOut()
     }
-    if(kind == 12) {
+    if(kind == RequestKind.plexPlaylists) {
       [vector<Playlist> mut] kept{vector<Playlist>()}
       for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
         if(this.playlists[i].source != SourceKind.plex) {
@@ -5061,7 +5108,7 @@ Lur() {
     url.append("/library/sections/")
     url = url + stringFromI32(shelf)
     url.append("/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=0")
-    this.enqueue(19, key, url)
+    this.enqueue(RequestKind.plexShelfCount, key, url)
   }
 
   // The Plex server is another one, or none: its libraries are not this one's.
@@ -5129,7 +5176,7 @@ Lur() {
       this.ensureTimer()
     } else {
       // Its pages still in line are not asked for; those under way are dropped as they come.
-      [vector<i32> mut] kinds{vector<i32>()}
+      [vector<RequestKind> mut] kinds{vector<RequestKind>()}
       [vector<String> mut] keys{vector<String>()}
       [vector<String> mut] urls{vector<String>()}
       [mut] mine{stringFromI32(this.plexRun)}
@@ -5137,7 +5184,8 @@ Lur() {
       mine = mine + stringFromI32(shelf)
       mine.append("|")
       for([i32 mut] i{this.jobNext}; i < this.jobUrls.count(); ++i) {
-        if(this.jobKinds[i] == 11 && this.jobKeys[i].view().startsWith(mine.view())) {
+        [RequestKind] jobKind{this.jobKinds[i]}
+        if(jobKind == RequestKind.plexLibraryPage && this.jobKeys[i].view().startsWith(mine.view())) {
           this.plexPagesLeft = this.plexPagesLeft - 1
         } else {
           kinds.push(this.jobKinds[i])
@@ -5241,31 +5289,32 @@ Lur() {
     this.jellyfinAsked = 0
     this.jellyfinTotal = 0
     this.jellyfinAskPage(0, 0)
-    this.trackRequest(http_get(lists, this.jellyfinHeaders()), 22, String{})
+    this.trackRequest(http_get(lists, this.jellyfinHeaders()), RequestKind.jellyfinPlaylists, String{})
   }
 
   [mut effects(heap_alloc)]
-  jellyfinAnswer([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  jellyfinAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     if(!ok) {
       // An API key belongs to no user, so the server cannot say who "me" is: ask who there is instead.
-      if(kind == 20 && status != 0 && status != 401 && status != 403) {
-        this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users"), this.jellyfinHeaders()), 25, String{})
+      if(kind == RequestKind.jellyfinMe && status != 0 && status != 401 && status != 403) {
+        this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users"), this.jellyfinHeaders()),
+                          RequestKind.jellyfinUsers, String{})
         return()
       }
-      if(kind != 24) {
+      if(kind != RequestKind.jellyfinInfo) {
         this.sourceFailed(2, status)
       }
       return()
     }
     [Document] doc{parse(body.view())}
     if(!doc.parsed()) {
-      if(kind != 24) {
+      if(kind != RequestKind.jellyfinInfo) {
         this.sourceFailed(2, -1)
       }
       return()
     }
     [i32] root{doc.root()}
-    if(kind == 25) {
+    if(kind == RequestKind.jellyfinUsers) {
       // The first user's library (a server lists its administrator first).
       [i32] user{doc.firstChild(root)}
       if(user >= 0) {
@@ -5275,17 +5324,17 @@ Lur() {
       }
       this.readJellyfinLibrary()
     }
-    if(kind == 24) {
+    if(kind == RequestKind.jellyfinInfo) {
       [i32] name{doc.get(root, stringFrom("ServerName").view())}
       if(name >= 0) {
         this.sources[2].server = doc.text(name).toOwned()
       }
     }
-    if(kind == 20) {
+    if(kind == RequestKind.jellyfinMe) {
       this.jellyfinUser = doc.text(doc.get(root, stringFrom("Id").view())).toOwned()
       this.readJellyfinLibrary()
     }
-    if(kind == 22) {
+    if(kind == RequestKind.jellyfinPlaylists) {
       [vector<Playlist> mut] kept{vector<Playlist>()}
       for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
         if(this.playlists[i].source != SourceKind.jellyfin) {
@@ -5430,13 +5479,13 @@ Lur() {
     ps_ui_pref_set_int("sourcesHeight", convert<i32>(this.navHeight))
     ps_ui_pref_set_bool("sourcesCollapsed", this.sourcesCollapsed)
     ps_ui_pref_set_int("visualiser", this.vizMode)
-    ps_ui_pref_set_int("seekStyle", this.seekStyle)
-    ps_ui_pref_set_int("seekColor", this.seekColor)
+    ps_ui_pref_set_int("seekStyle", seek_style_code(this.seekStyle))
+    ps_ui_pref_set_int("seekColor", seek_color_code(this.seekColor))
     ps_ui_pref_set_bool("seekMirror", this.seekMirror)
     ps_ui_pref_set_bool("seekLive", this.seekLive)
     ps_ui_pref_set_bool("seekRemaining", this.seekRemaining)
     ps_ui_pref_set_bool("seekTip", this.seekTip)
-    ps_ui_pref_set_int("seekBare", this.seekBare)
+    ps_ui_pref_set_int("seekBare", seek_bare_code(this.seekBare))
     ps_ui_pref_set_bool("seekWaveNone", this.waveNone)
     ps_ui_pref_set_bool("sourceLocal", this.sources[0].on)
     ps_ui_pref_set_bool("sourcePlex", this.sources[1].on)
@@ -5630,13 +5679,13 @@ Lur() {
     this.navHeight = convert<f64>(ps_ui_pref_get_int("sourcesHeight", 230))
     this.sourcesCollapsed = ps_ui_pref_get_bool("sourcesCollapsed", false)
     this.vizMode = remainder(ps_ui_pref_get_int("visualiser", 0), 5)
-    this.seekStyle = most_i32(0, least_i32(4, ps_ui_pref_get_int("seekStyle", 0)))
-    this.seekColor = most_i32(0, least_i32(4, ps_ui_pref_get_int("seekColor", 0)))
+    this.seekStyle = seek_style_of_code(most_i32(0, least_i32(4, ps_ui_pref_get_int("seekStyle", 0))))
+    this.seekColor = seek_color_of_code(most_i32(0, least_i32(4, ps_ui_pref_get_int("seekColor", 0))))
     this.seekMirror = ps_ui_pref_get_bool("seekMirror", true)
     this.seekLive = ps_ui_pref_get_bool("seekLive", true)
     this.seekRemaining = ps_ui_pref_get_bool("seekRemaining", false)
     this.seekTip = ps_ui_pref_get_bool("seekTip", true)
-    this.seekBare = most_i32(0, least_i32(4, ps_ui_pref_get_int("seekBare", 0)))
+    this.seekBare = seek_bare_of_code(most_i32(0, least_i32(4, ps_ui_pref_get_int("seekBare", 0))))
     this.waveNone = ps_ui_pref_get_bool("seekWaveNone", false)
     this.sources[0].on = ps_ui_pref_get_bool("sourceLocal", true)
     this.sources[1].on = ps_ui_pref_get_bool("sourcePlex", false)
@@ -5855,65 +5904,66 @@ Lur() {
   }
 
   [mut effects(heap_alloc)]
-  runCommand([i32] command) {
-    if(command == 1) {
+  runCommand([i32] rawCommand) {
+    [CommandId] command{command_id_of_code(rawCommand)}
+    if(command == CommandId.openSettings) {
       this.openSettings()
     }
-    if(command == 2) {
+    if(command == CommandId.newPlaylist) {
       this.newPlaylist()
     }
-    if(command == 3) {
+    if(command == CommandId.renamePlaylist) {
       this.startRename()
     }
-    if(command == 4) {
+    if(command == CommandId.duplicatePlaylist) {
       this.duplicatePlaylist()
     }
-    if(command == 5) {
+    if(command == CommandId.deletePlaylist) {
       this.deletePlaylist()
     }
-    if(command == 6) {
+    if(command == CommandId.playPause) {
       if(this.isPlaying()) {
         this.pausePressed()
       } else {
         this.playPressed()
       }
     }
-    if(command == 7) {
+    if(command == CommandId.nextTrack) {
       this.nextPressed()
     }
-    if(command == 8) {
+    if(command == CommandId.previousTrack) {
       this.previousPressed()
     }
-    if(command == 9) {
+    if(command == CommandId.stop) {
       this.stopPressed()
     }
-    if(command == 10) {
+    if(command == CommandId.toggleShuffle) {
       this.shuffle = !this.shuffle
       this.bag = vector<i32>()
       this.dirty = true
     }
-    if(command == 11) {
+    if(command == CommandId.toggleRepeat) {
       this.repeatOn = !this.repeatOn
       this.dirty = true
     }
-    if(command == 12) {
+    if(command == CommandId.togglePlaylist) {
       this.setPlaylistOpen(!this.libOpen)
     }
-    if(command == 13) {
+    if(command == CommandId.nextVisualiser) {
       this.vizMode = remainder(this.vizMode + 1, 5)
       this.dirty = true
     }
-    if(command == 14) {
+    if(command == CommandId.reloadSources) {
       for([i32 mut] s{0}; s < source_count(); ++s) {
         if(this.sources[s].on) {
           this.connectSource(s)
         }
       }
     }
-    if(command == 15) {
+    if(command == CommandId.closeSettings) {
       this.closeSettings()
     }
-    if((command >= 41 && command <= 58) || (command >= 60 && command <= 64)) {
+    if((rawCommand >= 41 && rawCommand <= 58) || (rawCommand >= 60 && rawCommand <= 64)) {
       this.seekMenuCommand(command)
     }
   }
@@ -5972,7 +6022,7 @@ Lur() {
     url = url + stringFromI32(start)
     url.append("&X-Plex-Container-Size=")
     url = url + stringFromI32(page_size())
-    this.enqueue(40, key, url)
+    this.enqueue(RequestKind.plexGenresPage, key, url)
   }
 
   // A page of a library's albums or artists: their genres are kept, a full page has the next one asked for, and
@@ -6044,10 +6094,10 @@ Lur() {
   // play is the server's to decide. This is Lur's whole part in Last.fm, and there is nothing to set: sending plays
   // there itself would take an API key, which Last.fm has made only for paid accounts since December 2026.
 
-  // Tells the server of the track `key`: its state (1 playing, 2 paused, 3 stopped), how far it is and how long,
+  // Tells the server of the track `key`: its state, how far it is and how long,
   // and with a stop whether another track follows.
   [mut effects(heap_alloc)]
-  plexTell([String] key, [i32] state, [f64] seconds, [f64] length, [bool] continuing) {
+  plexTell([String] key, [TimelineState] state, [f64] seconds, [f64] length, [bool] continuing) {
     [String] id{key.view().splitPart(stringFrom(":").view(), 1).toOwned()}
     if(id.count() == 0 || this.plexUrl.count() == 0) {
       return()
@@ -6056,13 +6106,13 @@ Lur() {
     link = link + id
     link.append("&key=%2Flibrary%2Fmetadata%2F")
     link = link + id
-    if(state == 1) {
+    if(state == TimelineState.playing) {
       link.append("&state=playing")
     }
-    if(state == 2) {
+    if(state == TimelineState.paused) {
       link.append("&state=paused")
     }
-    if(state == 3) {
+    if(state == TimelineState.stopped) {
       link.append("&state=stopped")
     }
     link.append("&time=")
@@ -6081,10 +6131,10 @@ Lur() {
     headers.append("\nX-Plex-Device-Name: Lur\nX-Plex-Device: Mac\nX-Plex-Platform: macOS\nX-Plex-Version: 1.0")
     // The answer to a stop is followed by a look at the track's count.
     [mut] about{String{}}
-    if(state == 3) {
+    if(state == TimelineState.stopped) {
       about = key.view().toOwned()
     }
-    this.trackRequest(http_post(link, headers, String{}), 38, about)
+    this.trackRequest(http_post(link, headers, String{}), RequestKind.plexTimeline, about)
     this.toldAt = clock_ms()
   }
 
@@ -6093,25 +6143,25 @@ Lur() {
   [mut effects(heap_alloc)]
   plexReportTick() {
     [mut] key{String{}}
-    [mut] state{0}
+    [TimelineState mut] state{TimelineState.none}
     if(this.current >= 0) {
       [Track] track{this.library.tracks[this.current]}
       if(track.source == SourceKind.plex) {
         [bool] told{track.key.view().equals(this.toldKey.view()) && this.startSerial == this.toldSerial}
         if(this.playback == PlaybackState.playing) {
-          state = 1
+          state = TimelineState.playing
         }
         if(this.playback == PlaybackState.paused) {
-          state = 2
+          state = TimelineState.paused
           if(this.halted) {
-            state = 3
+            state = TimelineState.stopped
           }
         }
         // While a track that plays loads more (after a seek), nothing changes for the server.
         if(this.playback == PlaybackState.loading && told) {
           state = this.toldState
         }
-        if(state != 0) {
+        if(state != TimelineState.none) {
           key = track.key
         }
       }
@@ -6120,16 +6170,16 @@ Lur() {
     // Another track, the same one from its start again, or none: the one the server was told of has stopped,
     // at its end if it played out.
     if(this.toldKey.count() > 0 && !same) {
-      if(this.toldState != 3) {
+      if(this.toldState != TimelineState.stopped) {
         [f64 mut] at{this.toldSeconds}
         if(this.toldFinished && this.toldLength > 0.0f64) {
           at = this.toldLength
         }
         [bool] follows{key.count() > 0 || this.playback == PlaybackState.loading}
-        this.plexTell(this.toldKey, 3, at, this.toldLength, follows)
+        this.plexTell(this.toldKey, TimelineState.stopped, at, this.toldLength, follows)
       }
       this.toldKey = String{}
-      this.toldState = 0
+      this.toldState = TimelineState.none
     }
     if(key.count() == 0) {
       return()
@@ -6137,15 +6187,15 @@ Lur() {
     if(!same) {
       this.toldKey = key
       this.toldSerial = this.startSerial
-      this.toldState = 0
+      this.toldState = TimelineState.none
       this.toldSeconds = 0.0f64
       this.toldFinished = false
     }
-    if(state == 1 || state == 2) {
+    if(state == TimelineState.playing || state == TimelineState.paused) {
       this.toldSeconds = this.audio.position()
     }
     this.toldLength = this.trackDuration()
-    if(state != this.toldState || (state == 1 && clock_ms() - this.toldAt >= 10000.0f64)) {
+    if(state != this.toldState || (state == TimelineState.playing && clock_ms() - this.toldAt >= 10000.0f64)) {
       [String] now{this.toldKey}
       this.plexTell(now, state, this.toldSeconds, this.toldLength, false)
       this.toldState = state
@@ -6166,7 +6216,7 @@ Lur() {
     if(id.count() > 0) {
       [mut] link{own(this.plexUrl) + stringFrom("/library/metadata/")}
       link = link + id
-      this.trackRequest(http_get(link, this.plexHeaders()), 39, about)
+      this.trackRequest(http_get(link, this.plexHeaders()), RequestKind.plexMetadata, about)
     }
   }
 
@@ -6723,7 +6773,7 @@ Lur() {
     this.setPlexSign(1)
     http_set_timeout(10.0f64)
     this.trackRequest(http_post(this.plexTv() + stringFrom("/api/v2/pins?strong=true"), this.plexTvHeaders(), String{}),
-                      15, stringFromI32(this.plexSignRun))
+                      RequestKind.plexSignPin, stringFromI32(this.plexSignRun))
     http_set_timeout(30.0f64)
     this.ensureTimer()
   }
@@ -6835,7 +6885,8 @@ Lur() {
       [mut] key{stringFromI32(this.plexSignRun)}
       key.append("|")
       key = key + stringFromI32(i)
-      this.trackRequest(http_get(link + stringFrom("/identity"), stringFrom("Accept: application/json")), 18, key)
+      this.trackRequest(http_get(link + stringFrom("/identity"), stringFrom("Accept: application/json")),
+                        RequestKind.plexSignProbe, key)
     }
     http_set_timeout(30.0f64)
     this.plexProbeSettle(false)
@@ -6891,12 +6942,12 @@ Lur() {
     }
   }
 
-  // An answer on the way through a sign-in: the code (15), whether the user is through (16), the account's servers
-  // (17), and an address of a server (18).
+  // An answer on the way through a sign-in: the code, whether the user is through, the account's servers,
+  // and an address of a server.
   [mut effects(heap_alloc)]
-  plexSignAnswer([i32] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  plexSignAnswer([RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
     [String] run{stringFromI32(this.plexSignRun)}
-    if(kind == 18) {
+    if(kind == RequestKind.plexSignProbe) {
       // One of the chosen server's addresses answered or failed.
       [i32] which{part_number(key.view(), 1)}
       if(part_number(key.view(), 0) != this.plexSignRun || this.plexSign != 5 || which >= this.plexProbeState.count()) {
@@ -6916,7 +6967,7 @@ Lur() {
     if(!key.view().equals(run.view())) {
       return()
     }
-    if(kind == 15) {
+    if(kind == RequestKind.plexSignPin) {
       [Document] doc{parse(body.view())}
       if(!ok || !doc.parsed()) {
         if(status == 0) {
@@ -6939,7 +6990,7 @@ Lur() {
       this.setPlexSign(2)
       this.plexOpenSignPage()
     }
-    if(kind == 16) {
+    if(kind == RequestKind.plexSignPoll) {
       this.plexPolling = false
       if(this.plexSign != 2) {
         return()
@@ -6969,10 +7020,10 @@ Lur() {
       headers = headers + stringFrom("\nX-Plex-Token: ") + token
       http_set_timeout(15.0f64)
       this.trackRequest(http_get(this.plexTv() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
-                        17, run)
+                        RequestKind.plexSignResources, run)
       http_set_timeout(30.0f64)
     }
-    if(kind == 17) {
+    if(kind == RequestKind.plexSignResources) {
       [Document] doc{parse(body.view())}
       if(!ok || !doc.parsed()) {
         if(status == 0) {

@@ -153,3 +153,562 @@ MenuChoice {
   duplicate
   delete
 }
+
+// Menu bar and seek-bar context menu command IDs.
+[enum]
+CommandId {
+  none
+  openSettings
+  newPlaylist
+  renamePlaylist
+  duplicatePlaylist
+  deletePlaylist
+  playPause
+  nextTrack
+  previousTrack
+  stop
+  toggleShuffle
+  toggleRepeat
+  togglePlaylist
+  nextVisualiser
+  reloadSources
+  closeSettings
+  seekHeaderWaveform
+  seekStyleBars
+  seekStyleBlocks
+  seekStyleFilled
+  seekStyleLine
+  seekStyleNone
+  seekMirror
+  seekLive
+  seekHeaderColor
+  seekColorAlbum
+  seekColorGreen
+  seekColorAmber
+  seekColorIce
+  seekColorWhite
+  seekTimeElapsed
+  seekTimeRemaining
+  seekTimeTip
+  seekResetDefaults
+  seekHeaderBare
+  seekBareThinLine
+  seekBareFilled
+  seekBareRuler
+  seekBareSegments
+  seekBareEmpty
+}
+
+[i32 effects(none)]
+command_id_code([CommandId] command) {
+  if(command == CommandId.openSettings) {
+    return(1)
+  }
+  if(command == CommandId.newPlaylist) {
+    return(2)
+  }
+  if(command == CommandId.renamePlaylist) {
+    return(3)
+  }
+  if(command == CommandId.duplicatePlaylist) {
+    return(4)
+  }
+  if(command == CommandId.deletePlaylist) {
+    return(5)
+  }
+  if(command == CommandId.playPause) {
+    return(6)
+  }
+  if(command == CommandId.nextTrack) {
+    return(7)
+  }
+  if(command == CommandId.previousTrack) {
+    return(8)
+  }
+  if(command == CommandId.stop) {
+    return(9)
+  }
+  if(command == CommandId.toggleShuffle) {
+    return(10)
+  }
+  if(command == CommandId.toggleRepeat) {
+    return(11)
+  }
+  if(command == CommandId.togglePlaylist) {
+    return(12)
+  }
+  if(command == CommandId.nextVisualiser) {
+    return(13)
+  }
+  if(command == CommandId.reloadSources) {
+    return(14)
+  }
+  if(command == CommandId.closeSettings) {
+    return(15)
+  }
+  if(command == CommandId.seekHeaderWaveform) {
+    return(40)
+  }
+  if(command == CommandId.seekStyleBars) {
+    return(41)
+  }
+  if(command == CommandId.seekStyleBlocks) {
+    return(42)
+  }
+  if(command == CommandId.seekStyleFilled) {
+    return(43)
+  }
+  if(command == CommandId.seekStyleLine) {
+    return(44)
+  }
+  if(command == CommandId.seekStyleNone) {
+    return(45)
+  }
+  if(command == CommandId.seekMirror) {
+    return(46)
+  }
+  if(command == CommandId.seekLive) {
+    return(47)
+  }
+  if(command == CommandId.seekHeaderColor) {
+    return(49)
+  }
+  if(command == CommandId.seekColorAlbum) {
+    return(50)
+  }
+  if(command == CommandId.seekColorGreen) {
+    return(51)
+  }
+  if(command == CommandId.seekColorAmber) {
+    return(52)
+  }
+  if(command == CommandId.seekColorIce) {
+    return(53)
+  }
+  if(command == CommandId.seekColorWhite) {
+    return(54)
+  }
+  if(command == CommandId.seekTimeElapsed) {
+    return(55)
+  }
+  if(command == CommandId.seekTimeRemaining) {
+    return(56)
+  }
+  if(command == CommandId.seekTimeTip) {
+    return(57)
+  }
+  if(command == CommandId.seekResetDefaults) {
+    return(58)
+  }
+  if(command == CommandId.seekHeaderBare) {
+    return(59)
+  }
+  if(command == CommandId.seekBareThinLine) {
+    return(60)
+  }
+  if(command == CommandId.seekBareFilled) {
+    return(61)
+  }
+  if(command == CommandId.seekBareRuler) {
+    return(62)
+  }
+  if(command == CommandId.seekBareSegments) {
+    return(63)
+  }
+  if(command == CommandId.seekBareEmpty) {
+    return(64)
+  }
+  return(0)
+}
+
+[CommandId effects(none)]
+command_id_of_code([i32] code) {
+  if(code == 1) {
+    return(CommandId.openSettings)
+  }
+  if(code == 2) {
+    return(CommandId.newPlaylist)
+  }
+  if(code == 3) {
+    return(CommandId.renamePlaylist)
+  }
+  if(code == 4) {
+    return(CommandId.duplicatePlaylist)
+  }
+  if(code == 5) {
+    return(CommandId.deletePlaylist)
+  }
+  if(code == 6) {
+    return(CommandId.playPause)
+  }
+  if(code == 7) {
+    return(CommandId.nextTrack)
+  }
+  if(code == 8) {
+    return(CommandId.previousTrack)
+  }
+  if(code == 9) {
+    return(CommandId.stop)
+  }
+  if(code == 10) {
+    return(CommandId.toggleShuffle)
+  }
+  if(code == 11) {
+    return(CommandId.toggleRepeat)
+  }
+  if(code == 12) {
+    return(CommandId.togglePlaylist)
+  }
+  if(code == 13) {
+    return(CommandId.nextVisualiser)
+  }
+  if(code == 14) {
+    return(CommandId.reloadSources)
+  }
+  if(code == 15) {
+    return(CommandId.closeSettings)
+  }
+  if(code == 40) {
+    return(CommandId.seekHeaderWaveform)
+  }
+  if(code == 41) {
+    return(CommandId.seekStyleBars)
+  }
+  if(code == 42) {
+    return(CommandId.seekStyleBlocks)
+  }
+  if(code == 43) {
+    return(CommandId.seekStyleFilled)
+  }
+  if(code == 44) {
+    return(CommandId.seekStyleLine)
+  }
+  if(code == 45) {
+    return(CommandId.seekStyleNone)
+  }
+  if(code == 46) {
+    return(CommandId.seekMirror)
+  }
+  if(code == 47) {
+    return(CommandId.seekLive)
+  }
+  if(code == 49) {
+    return(CommandId.seekHeaderColor)
+  }
+  if(code == 50) {
+    return(CommandId.seekColorAlbum)
+  }
+  if(code == 51) {
+    return(CommandId.seekColorGreen)
+  }
+  if(code == 52) {
+    return(CommandId.seekColorAmber)
+  }
+  if(code == 53) {
+    return(CommandId.seekColorIce)
+  }
+  if(code == 54) {
+    return(CommandId.seekColorWhite)
+  }
+  if(code == 55) {
+    return(CommandId.seekTimeElapsed)
+  }
+  if(code == 56) {
+    return(CommandId.seekTimeRemaining)
+  }
+  if(code == 57) {
+    return(CommandId.seekTimeTip)
+  }
+  if(code == 58) {
+    return(CommandId.seekResetDefaults)
+  }
+  if(code == 59) {
+    return(CommandId.seekHeaderBare)
+  }
+  if(code == 60) {
+    return(CommandId.seekBareThinLine)
+  }
+  if(code == 61) {
+    return(CommandId.seekBareFilled)
+  }
+  if(code == 62) {
+    return(CommandId.seekBareRuler)
+  }
+  if(code == 63) {
+    return(CommandId.seekBareSegments)
+  }
+  if(code == 64) {
+    return(CommandId.seekBareEmpty)
+  }
+  return(CommandId.none)
+}
+
+// Which text field in the main window currently has keyboard focus.
+[enum]
+InputFocus {
+  none
+  filter
+  rename
+}
+
+// Waveform style shown in the seek bar.
+[enum]
+SeekStyle {
+  bars
+  blocks
+  filled
+  line
+  none
+}
+
+[i32 effects(none)]
+seek_style_code([SeekStyle] style) {
+  if(style == SeekStyle.blocks) {
+    return(1)
+  }
+  if(style == SeekStyle.filled) {
+    return(2)
+  }
+  if(style == SeekStyle.line) {
+    return(3)
+  }
+  if(style == SeekStyle.none) {
+    return(4)
+  }
+  return(0)
+}
+
+[SeekStyle effects(none)]
+seek_style_of_code([i32] code) {
+  if(code == 1) {
+    return(SeekStyle.blocks)
+  }
+  if(code == 2) {
+    return(SeekStyle.filled)
+  }
+  if(code == 3) {
+    return(SeekStyle.line)
+  }
+  if(code == 4) {
+    return(SeekStyle.none)
+  }
+  return(SeekStyle.bars)
+}
+
+// Seek bar appearance when there is no waveform to draw.
+[enum]
+SeekBare {
+  thinLine
+  filled
+  ruler
+  segments
+  empty
+}
+
+[i32 effects(none)]
+seek_bare_code([SeekBare] bare) {
+  if(bare == SeekBare.filled) {
+    return(1)
+  }
+  if(bare == SeekBare.ruler) {
+    return(2)
+  }
+  if(bare == SeekBare.segments) {
+    return(3)
+  }
+  if(bare == SeekBare.empty) {
+    return(4)
+  }
+  return(0)
+}
+
+[SeekBare effects(none)]
+seek_bare_of_code([i32] code) {
+  if(code == 1) {
+    return(SeekBare.filled)
+  }
+  if(code == 2) {
+    return(SeekBare.ruler)
+  }
+  if(code == 3) {
+    return(SeekBare.segments)
+  }
+  if(code == 4) {
+    return(SeekBare.empty)
+  }
+  return(SeekBare.thinLine)
+}
+
+// Played-part color of the seek bar.
+[enum]
+SeekColor {
+  album
+  green
+  amber
+  ice
+  white
+}
+
+[i32 effects(none)]
+seek_color_code([SeekColor] color) {
+  if(color == SeekColor.green) {
+    return(1)
+  }
+  if(color == SeekColor.amber) {
+    return(2)
+  }
+  if(color == SeekColor.ice) {
+    return(3)
+  }
+  if(color == SeekColor.white) {
+    return(4)
+  }
+  return(0)
+}
+
+[SeekColor effects(none)]
+seek_color_of_code([i32] code) {
+  if(code == 1) {
+    return(SeekColor.green)
+  }
+  if(code == 2) {
+    return(SeekColor.amber)
+  }
+  if(code == 3) {
+    return(SeekColor.ice)
+  }
+  if(code == 4) {
+    return(SeekColor.white)
+  }
+  return(SeekColor.album)
+}
+
+// Playback state last reported to a Plex server via /:/timeline.
+[enum]
+TimelineState {
+  none
+  playing
+  paused
+  stopped
+}
+
+// Purpose of an in-flight HTTP request or queued library-reading job.
+[enum]
+RequestKind {
+  coverDownload
+  plexSections
+  plexLibraryPage
+  plexPlaylists
+  plexPlaylistPage
+  plexRoot
+  plexSignPin
+  plexSignPoll
+  plexSignResources
+  plexSignProbe
+  plexShelfCount
+  jellyfinMe
+  jellyfinLibraryPage
+  jellyfinPlaylists
+  jellyfinPlaylistPage
+  jellyfinInfo
+  jellyfinUsers
+  plexRating
+  plexTimeline
+  plexMetadata
+  plexGenresPage
+}
+
+[i32 effects(none)]
+request_kind_code([RequestKind] kind) {
+  if(kind == RequestKind.coverDownload) {
+    return(3)
+  }
+  if(kind == RequestKind.plexSections) {
+    return(10)
+  }
+  if(kind == RequestKind.plexLibraryPage) {
+    return(11)
+  }
+  if(kind == RequestKind.plexPlaylists) {
+    return(12)
+  }
+  if(kind == RequestKind.plexPlaylistPage) {
+    return(13)
+  }
+  if(kind == RequestKind.plexRoot) {
+    return(14)
+  }
+  if(kind == RequestKind.plexSignPin) {
+    return(15)
+  }
+  if(kind == RequestKind.plexSignPoll) {
+    return(16)
+  }
+  if(kind == RequestKind.plexSignResources) {
+    return(17)
+  }
+  if(kind == RequestKind.plexSignProbe) {
+    return(18)
+  }
+  if(kind == RequestKind.plexShelfCount) {
+    return(19)
+  }
+  if(kind == RequestKind.jellyfinMe) {
+    return(20)
+  }
+  if(kind == RequestKind.jellyfinLibraryPage) {
+    return(21)
+  }
+  if(kind == RequestKind.jellyfinPlaylists) {
+    return(22)
+  }
+  if(kind == RequestKind.jellyfinPlaylistPage) {
+    return(23)
+  }
+  if(kind == RequestKind.jellyfinInfo) {
+    return(24)
+  }
+  if(kind == RequestKind.jellyfinUsers) {
+    return(25)
+  }
+  if(kind == RequestKind.plexRating) {
+    return(30)
+  }
+  if(kind == RequestKind.plexTimeline) {
+    return(38)
+  }
+  if(kind == RequestKind.plexMetadata) {
+    return(39)
+  }
+  return(40)
+}
+
+[bool effects(none)]
+request_kind_is_job([RequestKind] kind) {
+  return(kind == RequestKind.plexLibraryPage || kind == RequestKind.plexPlaylistPage ||
+         kind == RequestKind.plexShelfCount || kind == RequestKind.jellyfinLibraryPage ||
+         kind == RequestKind.jellyfinPlaylistPage || kind == RequestKind.plexGenresPage)
+}
+
+[bool effects(none)]
+request_kind_is_plex_sign([RequestKind] kind) {
+  return(kind == RequestKind.plexSignPin || kind == RequestKind.plexSignPoll ||
+         kind == RequestKind.plexSignResources || kind == RequestKind.plexSignProbe)
+}
+
+[bool effects(none)]
+request_kind_is_plex_answer([RequestKind] kind) {
+  return(kind == RequestKind.plexSections || kind == RequestKind.plexPlaylists ||
+         kind == RequestKind.plexRoot)
+}
+
+[bool effects(none)]
+request_kind_is_jellyfin_answer([RequestKind] kind) {
+  return(kind == RequestKind.jellyfinMe || kind == RequestKind.jellyfinPlaylists ||
+         kind == RequestKind.jellyfinInfo || kind == RequestKind.jellyfinUsers)
+}
+
+[bool effects(none)]
+request_kind_uses_plex_headers([RequestKind] kind) {
+  return(request_kind_code(kind) < 20 || kind == RequestKind.plexGenresPage)
+}
