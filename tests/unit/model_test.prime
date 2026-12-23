@@ -5,8 +5,8 @@ import /std/text/*
 import /std/text/view/*
 import /std/text/string_map/*
 import /std/test/*
-import<"../../src/genre.prime">
-import<"../../src/model.prime">
+import<"../../src/domain/genre.prime">
+import<"../../src/domain/model.prime">
 
 [Track effects(heap_alloc)]
 make_track([String copy] key, [SourceKind] source, [String copy] title, [String copy] artist, [String copy] album,

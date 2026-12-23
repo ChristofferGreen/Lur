@@ -1,0 +1,520 @@
+// Sources panel view: collapsed bar, divider, source sections, playlists/albums/artists trees, A-Z filter, and
+// footer toggles.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+
+[effects(heap_alloc)]
+sources_draw([Lur mut] app) {
+  [Painter] p{app.paint}
+  [f64] bottom{app.listBottom()}
+  if(app.sourcesCollapsed) {
+    // A slim bar that brings the panel back.
+    [f64] y{bottom + 8.0f64}
+    p.well(12.0f64, y, 526.0f64, 26.0f64, well_black())
+    if(app.hovered(12.0f64, y, 526.0f64, 26.0f64)) {
+      p.rect(13.0f64, y + 1.0f64, 524.0f64, 24.0f64, 0xffffff0bu64)
+    }
+    [f64] labelWidth{p.label(22.0f64, y + 16.5f64, text_normal(), stringFrom("SOURCES"))}
+    p.text(22.0f64 + labelWidth + 8.0f64, y + 17.0f64, 11.5f64, 400, text_dim(), p.fit(app.sourceNames(), 11.5f64, 400, 400.0f64))
+    p.chevron(524.0f64, y + 13.0f64, true, text_normal(), 1.4f64)
+    app.addHit(12.0f64, y, 526.0f64, 26.0f64, HitKind.showSources, 0, 0)
+    return()
+  }
+  // The divider: drag it to share the height between the list and the panel; the arrow tucks the panel away.
+  [f64] dividerY{bottom}
+  [u64 mut] grip{0x6a6e7affu64}
+  if(app.dividerDrag) {
+    grip = app.lcd()
+  }
+  for([i32 mut] i{0}; i < 2; ++i) {
+    p.rect(253.0f64, dividerY + 4.5f64 + convert<f64>(i) * 3.0f64, 44.0f64, 1.0f64, grip)
+    p.rect(253.0f64, dividerY + 5.5f64 + convert<f64>(i) * 3.0f64, 44.0f64, 1.0f64, edge_dark())
+  }
+  app.addHit(32.0f64, dividerY, 486.0f64, 14.0f64, HitKind.divider, 0, 0)
+  [u64 mut] arrowInk{0x5a5e6affu64}
+  if(app.hovered(518.0f64, dividerY, 20.0f64, 14.0f64)) {
+    arrowInk = text_bright()
+  }
+  p.chevron(533.5f64, dividerY + 7.0f64, false, arrowInk, 1.5f64)
+  app.addHit(518.0f64, dividerY, 20.0f64, 14.0f64, HitKind.hideSources, 0, 0)
+
+  // The panel: one section per source that is on.
+  [f64] top{app.navTop()}
+  p.well(12.0f64, top, 526.0f64, app.navHeight, well_black())
+  app.addHit(12.0f64, top, 526.0f64, app.navHeight, HitKind.navWell, 0, 0)
+  [f64] viewport{app.navHeight - 2.0f64}
+  [bool] scrolls{app.navContent > viewport}
+  [f64 mut] rowWidth{524.0f64}
+  if(scrolls) {
+    rowWidth = 512.0f64
+  }
+  p.canvas.pushClip(13.0f64, top + 1.0f64, 524.0f64, viewport, 0.0f64)
+  [mut] y{top + 7.0f64 - app.navScroll}
+  [mut] shownSections{0}
+  for([i32 mut] s{0}; s < source_count(); ++s) {
+    if(app.sources[s].on && app.sources[s].listed) {
+      if(shownSections > 0) {
+        y = y + 6.0f64
+        p.rect(13.0f64, y, rowWidth, 1.0f64, 0x1f2227ffu64)
+        y = y + 6.0f64
+      }
+      y = app.drawSourceSection(s, 13.0f64, y, rowWidth, top + 1.0f64, top + 1.0f64 + viewport)
+      shownSections = shownSections + 1
+    }
+  }
+  if(shownSections == 0) {
+    p.textCentered(275.0f64, top + 30.0f64, 12.5f64, 400, text_dim(), stringFrom("No sources are listed. Pick one below."))
+  }
+  app.navContent = y + app.navScroll - top + 6.0f64
+  if(app.wantNavScroll > 0.0f64) {
+    if(app.navContent - viewport >= app.wantNavScroll || app.settled()) {
+      app.navScroll = app.wantNavScroll
+      app.wantNavScroll = 0.0f64
+    }
+  }
+  app.navScroll = limit(app.navScroll, 0.0f64, most(0.0f64, app.navContent - viewport))
+  p.canvas.pop()
+  if(scrolls) {
+    app.drawScrollbar(537.0f64 - 12.0f64, top + 1.0f64, viewport, app.navScroll, app.navContent)
+  }
+
+  // The footer: which sources are listed above, drawn like the Shuffle and Repeat toggles. A button takes a
+  // source's section away or brings it back; the source itself goes on and off in Settings.
+  [f64] footerY{top + app.navHeight + 6.0f64}
+  p.label(14.0f64, footerY + 14.5f64, text_normal(), stringFrom("SOURCES"))
+  [f64 mut] right{538.0f64}
+  for([i32 mut] s{source_count() - 1}; s >= 0; --s) {
+    right = app.drawToggle(right, footerY, source_badge(source_of_code(s)),
+                            app.sources[s].on && app.sources[s].listed, HitKind.sourceToggle, s) - 2.0f64
+  }
+}
+
+[String effects(heap_alloc)]
+sources_names([Lur] app) {
+  [mut] names{String{}}
+  for([i32 mut] s{0}; s < source_count(); ++s) {
+    if(app.sources[s].on && app.sources[s].listed) {
+      if(names.count() > 0) {
+        names.append(", ")
+      }
+      names = names + source_name(source_of_code(s))
+    }
+  }
+  if(names.count() == 0) {
+    names = stringFrom("None listed")
+  }
+  return(names)
+}
+
+// Whether a row at y..y+height is inside the visible part of the panel (rows outside are skipped, not drawn).
+[bool effects(none)]
+sources_row_visible([Lur] app, [f64] y, [f64] height, [f64] clipTop, [f64] clipBottom) {
+  return(y + height > clipTop && y < clipBottom)
+}
+
+// A row's background: selected rows lighter, the playing track in the album colour, the hovered one a little lighter.
+[effects(heap_alloc)]
+sources_nav_row_back([Lur] app, [f64] x, [f64] y, [f64] width, [f64] height, [String] key, [bool] playing, [u64] accent) {
+  [Painter] p{app.paint}
+  if(playing) {
+    p.rect(x, y, width, height, with_alpha(accent, 0.14f64))
+  } else {
+    if(key.count() > 0 && key.view().equals(app.navSelection.view())) {
+      p.rect(x, y, width, height, 0xffffff12u64)
+    }
+  }
+  if(app.hovered(x, y, width, height) && !app.dragging) {
+    p.rect(x, y, width, height, 0xffffff0bu64)
+  }
+}
+
+// One source: its header (service, server, status), then Playlists, Albums and Artists. Returns the y after it.
+[effects(heap_alloc)]
+sources_draw_section([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
+  [Painter] p{app.paint}
+  [SourceKind] source{source_of_code(s)}
+  [u64] lcd{app.lcd()}
+  [mut] y{top}
+  // The header.
+  if(app.rowVisible(y, 23.0f64, clipTop, clipBottom)) {
+    app.navRowBack(x, y, width, 23.0f64, String{}, false, 0)
+    p.canvas.strokeRect(x + 11.0f64, y + 4.0f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, text_normal())
+    p.canvas.strokeRect(x + 11.0f64, y + 10.5f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, text_normal())
+    p.canvas.fillCircle(x + 13.5f64, y + 6.25f64, 0.9f64, lcd)
+    p.canvas.fillCircle(x + 13.5f64, y + 12.75f64, 0.9f64, lcd)
+    [String] service{source_name(source)}
+    p.text(x + 30.0f64, y + 15.0f64, 12.5f64, 600, text_bright(), service)
+    [f64] serviceWidth{p.width(12.5f64, 600, service)}
+    [String] server{p.fit(app.sources[s].server, 12.5f64, 400, 220.0f64)}
+    p.text(x + 38.0f64 + serviceWidth, y + 15.0f64, 12.5f64, 400, text_dim(), server)
+    [f64] serverRight{x + 38.0f64 + serviceWidth + p.width(12.5f64, 400, server)}
+    p.chevron(serverRight + 12.5f64, y + 10.5f64, app.sources[s].menuOpen, text_dim(), 1.3f64)
+    [mut] status{stringFrom("Off")}
+    [u64 mut] dotFill{0x00000000u64}
+    [mut] dotRing{text_dim()}
+    if(app.sources[s].status == SourceStatus.connected) {
+      status = stringFrom("Connected")
+      dotFill = lcd
+      dotRing = lcd
+      if(app.sources[s].loading) {
+        // Its library is still coming in: what is there can be used.
+        status = app.readingShare(s)
+        dotFill = with_alpha(lcd, 0.6f64 + 0.4f64 * sine(app.now / 160.0f64))
+        dotRing = dotFill
+      }
+    }
+    if(app.sources[s].status == SourceStatus.connecting) {
+      status = stringFrom("Reconnecting…")
+      [f64] pulse{0.6f64 + 0.4f64 * sine(app.now / 160.0f64)}
+      dotFill = with_alpha(text_normal(), pulse)
+      dotRing = dotFill
+    }
+    if(app.sources[s].status == SourceStatus.offline) {
+      status = stringFrom("Offline")
+    }
+    [f64] statusWidth{p.width(11.5f64, 400, status)}
+    p.textRight(x + width - 10.0f64, y + 15.0f64, 11.5f64, 400, text_dim(), status)
+    p.dot(x + width - 10.0f64 - statusWidth - 9.0f64, y + 11.0f64, dotFill, dotRing)
+    app.addHit(x, y, width, 23.0f64, HitKind.sourceHeader, s, 0)
+  }
+  y = y + 23.0f64
+  // The server menu under the header: the server it reads, and Settings to change it.
+  if(app.sources[s].menuOpen) {
+    [f64] menuHeight{50.0f64}
+    if(app.rowVisible(y, menuHeight, clipTop, clipBottom)) {
+      p.rect(x + 10.0f64, y, width - 20.0f64, menuHeight - 6.0f64, 0x15171cffu64)
+      p.frame(x + 10.0f64, y, width - 20.0f64, menuHeight - 6.0f64, 0x2a2d33ffu64)
+      app.navRowBack(x + 11.0f64, y + 2.0f64, width - 22.0f64, 20.0f64, String{}, false, 0)
+      p.text(x + 22.0f64, y + 16.0f64, 12.5f64, 400, app.accent(), stringFrom("✓"))
+      p.text(x + 40.0f64, y + 16.0f64, 12.5f64, 400, text_bright(), p.fit(app.sources[s].server, 12.5f64, 400, 300.0f64))
+      p.textRight(x + width - 20.0f64, y + 16.0f64, 11.5f64, 400, text_dim(), app.sources[s].serverMeta)
+      app.navRowBack(x + 11.0f64, y + 22.0f64, width - 22.0f64, 20.0f64, String{}, false, 0)
+      p.text(x + 40.0f64, y + 36.0f64, 12.5f64, 400, text_normal(), stringFrom("Settings…"))
+      app.addHit(x + 11.0f64, y + 22.0f64, width - 22.0f64, 20.0f64, HitKind.serverRow, s, 1)
+    }
+    y = y + menuHeight
+  }
+  if(app.sources[s].status == SourceStatus.offline) {
+    [mut] message{app.sources[s].problem}
+    if(message.count() == 0) {
+      message = stringFrom("Can’t reach ") + own(app.sources[s].server) + stringFrom(".")
+    }
+    if(app.rowVisible(y, 30.0f64, clipTop, clipBottom)) {
+      p.rect(x + 10.0f64, y + 2.0f64, width - 20.0f64, 26.0f64, 0x1a1c21ffu64)
+      p.frame(x + 10.0f64, y + 2.0f64, width - 20.0f64, 26.0f64, popup_edge())
+      p.text(x + 20.0f64, y + 19.0f64, 12.0f64, 400, text_bright(), p.fit(message, 12.0f64, 400, width - 110.0f64))
+      p.button(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, false)
+      p.label(x + width - 63.0f64, y + 18.5f64, text_bright(), stringFrom("RETRY"))
+      app.addHit(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, HitKind.retry, s, 0)
+    }
+    y = y + 34.0f64
+  }
+  y = app.drawNavPlaylists(s, x, y, width, clipTop, clipBottom)
+  y = app.drawNavAlbums(s, x, y, width, clipTop, clipBottom)
+  y = app.drawNavArtists(s, x, y, width, clipTop, clipBottom)
+  return(y)
+}
+
+[effects(heap_alloc)]
+sources_draw_nav_playlists([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
+  [Painter] p{app.paint}
+  [SourceKind] source{source_of_code(s)}
+  [mut] y{top}
+  [mut] count{0}
+  for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+    if(app.playlists[i].source == source) {
+      count = count + 1
+    }
+  }
+  [bool] open{app.sources[s].playlistsOpen}
+  if(app.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
+    app.navRowBack(x, y, width, nav_row_height(), String{}, false, 0)
+    p.disclosure(x + 22.0f64, y + 7.0f64, open, text_dim())
+    p.rect(x + 39.5f64, y + 8.0f64, 10.0f64, 1.3f64, text_normal())
+    p.rect(x + 39.5f64, y + 11.5f64, 10.0f64, 1.3f64, text_normal())
+    p.rect(x + 39.5f64, y + 15.0f64, 6.0f64, 1.3f64, text_normal())
+    p.text(x + 58.0f64, y + 16.5f64, 12.5f64, 400, text_normal(), stringFrom("Playlists"))
+    p.textRight(x + width - 10.0f64, y + 16.5f64, 12.5f64, 400, text_dim(), stringFromI32(count))
+    app.addHit(x, y, width, nav_row_height(), HitKind.navPlaylistsToggle, s, 0)
+  }
+  y = y + nav_row_height()
+  if(!open) {
+    return(y)
+  }
+  for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+    if(app.playlists[i].source == source) {
+      [String] key{stringFrom("np:") + own(app.playlists[i].id)}
+      if(app.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
+        [bool] shownHere{app.playlists[i].id.view().equals(app.shown.view())}
+        app.navRowBack(x, y, width, nav_row_height(), key, false, 0)
+        [mut] ink{text_normal()}
+        if(shownHere) {
+          ink = text_bright()
+        }
+        // A note: a stem and two heads.
+        p.rect(x + 63.0f64, y + 7.0f64, 1.2f64, 9.0f64, ink)
+        p.rect(x + 69.0f64, y + 6.0f64, 1.2f64, 8.0f64, ink)
+        p.canvas.line(x + 63.5f64, y + 7.0f64, x + 69.5f64, y + 6.0f64, 1.2f64, ink)
+        p.canvas.fillCircle(x + 61.5f64, y + 16.0f64, 1.8f64, ink)
+        p.canvas.fillCircle(x + 67.5f64, y + 14.5f64, 1.8f64, ink)
+        [vector<i32>] tracks{app.flatTracks(app.playlists[i].id.view())}
+        [String] countText{stringFromI32(tracks.count())}
+        [f64] countWidth{p.width(12.5f64, 400, countText)}
+        p.text(x + 78.0f64, y + 16.5f64, 12.5f64, 400, ink, p.fit(app.playlists[i].name, 12.5f64, 400, width - 100.0f64 - countWidth))
+        p.textRight(x + width - 10.0f64, y + 16.5f64, 12.5f64, 400, text_dim(), countText)
+        app.addKeyHit(x, y, width, nav_row_height(), HitKind.navPlaylist, i, key)
+      }
+      y = y + nav_row_height()
+    }
+  }
+  return(y)
+}
+
+// The A-Z letters at the right of the Albums or Artists row: a range of them filters the list.
+[effects(heap_alloc)]
+sources_draw_letters([Lur mut] app, [i32] s, [bool] artists, [f64] right, [f64] y, [vector<bool>] have) {
+  [Painter] p{app.paint}
+  [mut] from{app.sources[s].albumFrom}
+  [mut] to{app.sources[s].albumTo}
+  if(artists) {
+    from = app.sources[s].artistFrom
+    to = app.sources[s].artistTo
+  }
+  [u64] accent{app.accent()}
+  [f64] left{right - 27.0f64 * 12.0f64 + 1.0f64}
+  for([i32 mut] i{0}; i < 27; ++i) {
+    [f64] lx{left + convert<f64>(i) * 12.0f64}
+    [bool] inRange{from >= 0 && i >= from && i <= to}
+    [bool] end{from >= 0 && (i == from || i == to)}
+    [u64 mut] ink{0x4a4d57ffu64}
+    if(have[i]) {
+      ink = text_normal()
+    }
+    if(inRange) {
+      p.round(lx, y + 4.0f64, 11.0f64, 16.0f64, 2.0f64, with_alpha(accent, 0.2f64))
+      ink = accent
+    }
+    if(end) {
+      p.round(lx, y + 4.0f64, 11.0f64, 16.0f64, 2.0f64, accent)
+      ink = well_black()
+    }
+    [mut] letter{stringFrom("#")}
+    if(i > 0) {
+      letter = String{}
+      letter.pushByte(convert<u8>(64 + i))
+    }
+    p.textCentered(lx + 5.5f64, y + 15.5f64, 9.5f64, 600, ink, letter)
+    [mut] which{0}
+    if(artists) {
+      which = 1
+    }
+    app.addHit(lx, y + 4.0f64, 11.0f64, 16.0f64, HitKind.navLetter, s, which * 100 + i)
+  }
+}
+
+[bool effects(heap_alloc)]
+sources_letter_in([Lur] app, [i32] from, [i32] to, [StringView] name) {
+  if(from < 0) {
+    return(true)
+  }
+  [i32] index{letter_index(name)}
+  return(index >= from && index <= to)
+}
+
+[effects(heap_alloc)]
+sources_draw_nav_albums([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
+  [Painter] p{app.paint}
+  [SourceKind] source{source_of_code(s)}
+  [mut] y{top}
+  [vector<bool> mut] have{vector<bool>()}
+  for([i32 mut] i{0}; i < 27; ++i) {
+    have.push(false)
+  }
+  [mut] count{0}
+  for([i32 mut] n{0}; n < app.library.sortedAlbums.count(); ++n) {
+    [i32] a{app.library.sortedAlbums[n]}
+    if(app.library.albums[a].source == source) {
+      count = count + 1
+      have[letter_index(app.library.albums[a].title.view())] = true
+    }
+  }
+  [bool] open{app.sources[s].albumsOpen}
+  if(app.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
+    app.navRowBack(x, y, width, nav_row_height(), String{}, false, 0)
+    p.disclosure(x + 22.0f64, y + 7.0f64, open, text_dim())
+    p.canvas.strokeCircle(x + 46.5f64, y + 12.0f64, 5.2f64, 1.2f64, text_normal())
+    p.canvas.fillCircle(x + 46.5f64, y + 12.0f64, 1.4f64, text_normal())
+    p.text(x + 58.0f64, y + 16.5f64, 12.5f64, 400, text_normal(), stringFrom("Albums"))
+    p.text(x + 58.0f64 + p.width(12.5f64, 400, stringFrom("Albums")) + 8.0f64, y + 16.5f64, 12.5f64, 400, text_dim(),
+           stringFromI32(count))
+    app.addHit(x, y, 200.0f64, nav_row_height(), HitKind.navAlbumsToggle, s, 0)
+    app.drawLetters(s, false, x + width - 6.0f64, y, have)
+  }
+  y = y + nav_row_height()
+  if(!open) {
+    return(y)
+  }
+  for([i32 mut] n{0}; n < app.library.sortedAlbums.count(); ++n) {
+    [i32] a{app.library.sortedAlbums[n]}
+    if(app.library.albums[a].source == source &&
+       app.letterIn(app.sources[s].albumFrom, app.sources[s].albumTo, app.library.albums[a].title.view())) {
+      y = app.drawNavAlbum(a, x, y, width, 40.0f64, clipTop, clipBottom)
+    }
+  }
+  return(y)
+}
+
+// An album row of the panel, indented by `indent`, and its tracks when it is open.
+[effects(heap_alloc)]
+sources_draw_nav_album([Lur mut] app, [i32] a, [f64] x, [f64] top, [f64] width, [f64] indent, [f64] clipTop, [f64] clipBottom) {
+  [Painter] p{app.paint}
+  [mut] y{top}
+  [String] key{stringFrom("na:") + own(app.library.albums[a].key)}
+  [bool] open{app.isOpen(key)}
+  if(app.rowVisible(y, nav_item_height(), clipTop, clipBottom)) {
+    app.navRowBack(x, y, width, nav_item_height(), key, false, 0)
+    p.disclosure(x + indent, y + 6.0f64, open, text_dim())
+    app.addKeyHit(x, y, indent + 18.0f64, nav_item_height(), HitKind.navAlbumToggle, a, key)
+    app.drawCover(a, x + indent + 18.0f64, y + 4.0f64, 14.0f64)
+    [mut] meta{String{}}
+    if(app.library.albums[a].year > 0) {
+      meta = stringFromI32(app.library.albums[a].year)
+    }
+    [f64] metaWidth{p.width(11.5f64, 400, meta)}
+    [mut] ink{text_normal()}
+    if(key.view().equals(app.navSelection.view())) {
+      ink = text_bright()
+    }
+    [String] name{own(app.library.albums[a].title) + stringFrom(" · ") + own(app.library.albums[a].artist)}
+    p.text(x + indent + 40.0f64, y + 15.0f64, 12.0f64, 400, ink, p.fit(name, 12.0f64, 400, width - indent - 60.0f64 - metaWidth))
+    p.textRight(x + width - 10.0f64, y + 15.0f64, 11.5f64, 400, text_dim(), meta)
+    app.addKeyHit(x + indent + 18.0f64, y, width - indent - 18.0f64, nav_item_height(), HitKind.navAlbum, a, key)
+  }
+  y = y + nav_item_height()
+  if(!open) {
+    return(y)
+  }
+  for([i32 mut] k{0}; k < app.library.albums[a].count; ++k) {
+    [i32] t{app.library.trackOf(a, k)}
+    [String] trackKey{stringFrom("nt:") + own(app.library.tracks[t].key)}
+    if(app.rowVisible(y, nav_track_height(), clipTop, clipBottom)) {
+      [bool] playing{t == app.current}
+      [u64] accent{app.library.albums[a].accent}
+      app.navRowBack(x, y, width, nav_track_height(), trackKey, playing, accent)
+      [mut] ink{text_normal()}
+      if(trackKey.view().equals(app.navSelection.view())) {
+        ink = text_bright()
+      }
+      if(playing) {
+        ink = accent
+      }
+      [mut] number{two_digits(k + 1)}
+      number.append(".")
+      p.text(x + indent + 36.0f64, y + 14.0f64, 11.0f64, 400, text_dim(), number)
+      [String] duration{clock_text(app.library.tracks[t].duration)}
+      [f64] durationWidth{p.width(11.5f64, 400, duration)}
+      p.text(x + indent + 64.0f64, y + 14.0f64, 12.0f64, 400, ink,
+             p.fit(app.library.tracks[t].title, 12.0f64, 400, width - indent - 84.0f64 - durationWidth))
+      [mut] durationInk{text_dim()}
+      if(playing) {
+        durationInk = accent
+      }
+      p.textRight(x + width - 10.0f64, y + 14.0f64, 11.5f64, 400, durationInk, duration)
+      app.addKeyHit(x, y, width, nav_track_height(), HitKind.navTrack, t, trackKey)
+    }
+    y = y + nav_track_height()
+  }
+  return(y)
+}
+
+[effects(heap_alloc)]
+sources_draw_nav_artists([Lur mut] app, [i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
+  [Painter] p{app.paint}
+  [SourceKind] source{source_of_code(s)}
+  [mut] y{top}
+  [vector<bool> mut] have{vector<bool>()}
+  for([i32 mut] i{0}; i < 27; ++i) {
+    have.push(false)
+  }
+  [mut] count{0}
+  for([i32 mut] n{0}; n < app.library.artists.count(); ++n) {
+    if(source_of_code(app.library.artistSources[n]) == source) {
+      count = count + 1
+      have[letter_index(app.library.artists[n].view())] = true
+    }
+  }
+  [bool] open{app.sources[s].artistsOpen}
+  if(app.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
+    app.navRowBack(x, y, width, nav_row_height(), String{}, false, 0)
+    p.disclosure(x + 22.0f64, y + 7.0f64, open, text_dim())
+    p.canvas.strokeCircle(x + 46.5f64, y + 9.5f64, 2.4f64, 1.2f64, text_normal())
+    p.canvas.strokeCircle(x + 46.5f64, y + 19.5f64, 4.6f64, 1.2f64, text_normal())
+    p.rect(x + 41.0f64, y + 17.5f64, 11.0f64, 6.0f64, well_black())
+    p.text(x + 58.0f64, y + 16.5f64, 12.5f64, 400, text_normal(), stringFrom("Artists"))
+    p.text(x + 58.0f64 + p.width(12.5f64, 400, stringFrom("Artists")) + 8.0f64, y + 16.5f64, 12.5f64, 400, text_dim(),
+           stringFromI32(count))
+    app.addHit(x, y, 200.0f64, nav_row_height(), HitKind.navArtistsToggle, s, 0)
+    app.drawLetters(s, true, x + width - 6.0f64, y, have)
+  }
+  y = y + nav_row_height()
+  if(!open) {
+    return(y)
+  }
+  for([i32 mut] n{0}; n < app.library.artists.count(); ++n) {
+    if(source_of_code(app.library.artistSources[n]) == source &&
+       app.letterIn(app.sources[s].artistFrom, app.sources[s].artistTo, app.library.artists[n].view())) {
+      [String] key{stringFrom("nr:") + stringFromI32(s) + stringFrom(":") + own(app.library.artists[n])}
+      [bool] artistOpen{app.isOpen(key)}
+      // The artist's albums.
+      [mut] albums{0}
+      [mut] firstAlbum{-1}
+      for([i32 mut] a{0}; a < app.library.albums.count(); ++a) {
+        if(app.library.albums[a].source == source &&
+           app.library.albums[a].artist.view().equalsIgnoreAsciiCase(app.library.artists[n].view())) {
+          albums = albums + 1
+          if(firstAlbum < 0) {
+            firstAlbum = a
+          }
+        }
+      }
+      if(app.rowVisible(y, nav_item_height(), clipTop, clipBottom)) {
+        app.navRowBack(x, y, width, nav_item_height(), key, false, 0)
+        p.disclosure(x + 40.0f64, y + 6.0f64, artistOpen, text_dim())
+        app.addKeyHit(x, y, 58.0f64, nav_item_height(), HitKind.navArtistToggle, n, key)
+        p.canvas.pushClip(x + 58.0f64, y + 4.0f64, 14.0f64, 14.0f64, 7.0f64)
+        app.drawCover(firstAlbum, x + 58.0f64, y + 4.0f64, 14.0f64)
+        p.canvas.pop()
+        [mut] ink{text_normal()}
+        if(key.view().equals(app.navSelection.view())) {
+          ink = text_bright()
+        }
+        [mut] meta{stringFromI32(albums)}
+        if(albums == 1) {
+          meta.append(" album")
+        } else {
+          meta.append(" albums")
+        }
+        p.text(x + 80.0f64, y + 15.0f64, 12.0f64, 400, ink, p.fit(app.library.artists[n], 12.0f64, 400, width - 170.0f64))
+        p.textRight(x + width - 10.0f64, y + 15.0f64, 11.5f64, 400, text_dim(), meta)
+        app.addKeyHit(x + 58.0f64, y, width - 58.0f64, nav_item_height(), HitKind.navArtist, n, key)
+      }
+      y = y + nav_item_height()
+      if(artistOpen) {
+        for([i32 mut] a{0}; a < app.library.albums.count(); ++a) {
+          if(app.library.albums[a].source == source &&
+             app.library.albums[a].artist.view().equalsIgnoreAsciiCase(app.library.artists[n].view())) {
+            y = app.drawNavAlbum(a, x, y, width, 58.0f64, clipTop, clipBottom)
+          }
+        }
+      }
+    }
+  }
+  return(y)
+}
+

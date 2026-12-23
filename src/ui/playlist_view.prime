@@ -1,0 +1,538 @@
+// Playlist view: filter matching, row building, header, rows, album vinyl animation, covers, wrapping, and
+// scrollbar.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+
+// Whether a track passes the filter field: its title, album, artist or genre holds the text.
+[bool effects(heap_alloc)]
+playlist_matches([Lur] app, [i32] track) {
+  if(app.filter.count() == 0) {
+    return(true)
+  }
+  [String] needle{app.filter.view().trim().toAsciiLower()}
+  [Track] t{app.library.tracks[track]}
+  [String mut] hay{t.title.view().toAsciiLower()}
+  [String] albumText{t.album.view().toAsciiLower()}
+  [String] artistText{t.artist.view().toAsciiLower()}
+  [String] genreText{t.genre.view().toAsciiLower()}
+  hay.append(" ")
+  hay = hay + albumText
+  hay.append(" ")
+  hay = hay + artistText
+  hay.append(" ")
+  hay = hay + genreText
+  return(hay.view().contains(needle.view()))
+}
+
+// The rows of the shown playlist: an entry of a single track is a row; an album entry is a row that opens to its
+// tracks. Rows keep their positions in the flat track list, so filtered rows keep their real numbers.
+[effects(heap_alloc)]
+playlist_build_rows([Lur mut] app) {
+  app.rows = vector<ListRow>()
+  [mut] flat{0}
+  [bool] filtering{app.filter.count() > 0}
+  for([i32 mut] e{0}; e < app.entries.count(); ++e) {
+    if(app.entries[e].playlist.view().equals(app.shown.view()) && app.entries[e].index >= 0) {
+      if(app.entries[e].isAlbum) {
+        [i32] album{app.entries[e].index}
+        [i32] count{app.library.albums[album].count}
+        [mut] hits{0}
+        for([i32 mut] k{0}; k < count; ++k) {
+          if(app.matches(app.library.trackOf(album, k))) {
+            hits = hits + 1
+          }
+        }
+        if(hits > 0) {
+          app.rows.push(ListRow{[isAlbum] true, [entry] e, [album] album, [flat] flat})
+          if(filtering || app.isOpen(app.albumRowKey(e))) {
+            for([i32 mut] k{0}; k < count; ++k) {
+              [i32] track{app.library.trackOf(album, k)}
+              if(app.matches(track)) {
+                app.rows.push(ListRow{[entry] e, [track] track, [album] album, [flat] flat + k, [nested] true,
+                                       [number] k + 1})
+              }
+            }
+          }
+        }
+        flat = flat + count
+      } else {
+        [i32] track{app.entries[e].index}
+        if(app.matches(track)) {
+          app.rows.push(ListRow{[entry] e, [track] track, [album] app.library.tracks[track].albumIndex,
+                                 [flat] flat, [number] flat + 1})
+        }
+        flat = flat + 1
+      }
+    }
+  }
+}
+
+[String effects(heap_alloc)]
+playlist_album_row_key([Lur] app, [i32] entry) {
+  return(stringFrom("pl:") + own(app.shown) + stringFrom(":") + stringFromI32(entry))
+}
+
+[f64 effects(none)]
+playlist_row_height([Lur] app, [i32] row) {
+  if(app.rows[row].isAlbum) {
+    return(album_row_height())
+  }
+  if(app.rows[row].nested) {
+    return(nested_row_height())
+  }
+  return(track_row_height())
+}
+
+// The row of the playing track (or the album row holding it) in the shown playlist, -1 when it is not shown.
+[i32 effects(heap_alloc)]
+playlist_playing_row([Lur] app) {
+  if(!app.shownIsPlaying() || app.pq.position < 0) {
+    return(-1)
+  }
+  [mut] found{-1}
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    if(!app.rows[r].isAlbum && app.rows[r].flat == app.pq.position) {
+      found = r
+    }
+  }
+  if(found < 0) {
+    for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+      if(app.rows[r].isAlbum) {
+        [i32] count{app.library.albums[app.rows[r].album].count}
+        if(app.pq.position >= app.rows[r].flat && app.pq.position < app.rows[r].flat + count) {
+          found = r
+        }
+      }
+    }
+  }
+  return(found)
+}
+
+// Keeps the playing row in view when the playlist follows playback: opens its album row, and scrolls only when the
+// row is near an edge.
+[effects(heap_alloc)]
+playlist_follow_playback([Lur mut] app) {
+  if(!app.follow || !app.shownIsPlaying()) {
+    app.follow = false
+    return()
+  }
+  app.follow = false
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    if(app.rows[r].isAlbum) {
+      [i32] count{app.library.albums[app.rows[r].album].count}
+      if(app.pq.position >= app.rows[r].flat && app.pq.position < app.rows[r].flat + count &&
+         !app.isOpen(app.albumRowKey(app.rows[r].entry))) {
+        app.setOpen(app.albumRowKey(app.rows[r].entry), true)
+        app.buildRows()
+      }
+    }
+  }
+  [i32] row{app.playingRow()}
+  if(row < 0) {
+    return()
+  }
+  [f64 mut] top{0.0f64}
+  for([i32 mut] r{0}; r < row; ++r) {
+    top = top + app.rowHeight(r)
+  }
+  [f64] viewport{app.listBottom() - list_top() - list_header_height() - 10.0f64}
+  [f64] rowBottom{top + app.rowHeight(row)}
+  if(top < app.listScroll + 24.0f64) {
+    app.listScroll = most(0.0f64, top - 48.0f64)
+  } else {
+    if(rowBottom > app.listScroll + viewport - 24.0f64) {
+      app.listScroll = rowBottom - viewport + 48.0f64
+    }
+  }
+}
+
+[effects(heap_alloc)]
+playlist_draw([Lur mut] app) {
+  [Painter] p{app.paint}
+  [i32] shownAt{app.shownIndex()}
+  // The divider with the playlist button in its middle.
+  [mut] name{stringFrom("NONE")}
+  if(shownAt >= 0) {
+    name = app.playlists[shownAt].name.view().toAsciiUpper()
+  }
+  [String] label{p.fit(stringFrom("PLAYLIST · ") + name, 10.0f64, 600, 300.0f64)}
+  [f64] labelWidth{p.spacedWidth(10.0f64, 600, label, 1.0f64)}
+  [f64] buttonWidth{labelWidth + 16.0f64 + 15.0f64}
+  [f64] buttonX{app.width / 2.0f64 - buttonWidth / 2.0f64}
+  p.rect(12.0f64, 313.0f64, buttonX - 20.0f64, 1.0f64, edge_dark())
+  p.rect(12.0f64, 314.0f64, buttonX - 20.0f64, 1.0f64, 0x4a4d57ffu64)
+  p.rect(buttonX + buttonWidth + 8.0f64, 313.0f64, 538.0f64 - buttonX - buttonWidth - 8.0f64, 1.0f64, edge_dark())
+  p.rect(buttonX + buttonWidth + 8.0f64, 314.0f64, 538.0f64 - buttonX - buttonWidth - 8.0f64, 1.0f64, 0x4a4d57ffu64)
+  if(app.pickerOpen) {
+    p.rect(buttonX, 304.0f64, buttonWidth, 20.0f64, 0x1d1f24ffu64)
+    p.frame(buttonX, 304.0f64, buttonWidth, 20.0f64, 0x4a4d57ffu64)
+  }
+  [mut] ink{text_bright()}
+  if(app.hovered(buttonX, 304.0f64, buttonWidth, 20.0f64)) {
+    ink = 0xffffffffu64
+  }
+  p.spaced(buttonX + 8.0f64, 318.0f64, 10.0f64, 600, ink, label, 1.0f64)
+  p.chevron(buttonX + buttonWidth - 12.0f64, 314.0f64, app.pickerOpen, text_normal(), 1.4f64)
+  app.addHit(buttonX, 304.0f64, buttonWidth, 20.0f64, HitKind.pickerButton, 0, 0)
+
+  // The filter field and the ••• menu button.
+  [f64] fieldWidth{526.0f64 - 40.0f64}
+  p.well(12.0f64, 332.0f64, fieldWidth, 30.0f64, well_black())
+  if(app.focus == InputFocus.filter) {
+    p.bevel(12.0f64, 332.0f64, fieldWidth, 30.0f64, popup_edge(), text_dim())
+  }
+  p.canvas.strokeCircle(27.5f64, 345.5f64, 4.2f64, 1.4f64, text_dim())
+  p.canvas.line(30.6f64, 348.6f64, 33.8f64, 351.8f64, 1.4f64, text_dim())
+  if(app.filter.count() == 0 && app.focus != InputFocus.filter) {
+    p.text(43.0f64, 351.5f64, 12.5f64, 400, text_dim(), stringFrom("Filter this playlist"))
+  } else {
+    [String] shownFilter{p.fit(app.filter, 12.5f64, 400, fieldWidth - 60.0f64)}
+    p.text(43.0f64, 351.5f64, 12.5f64, 400, text_bright(), shownFilter)
+    if(app.focus == InputFocus.filter) {
+      [f64] caret{43.0f64 + p.width(12.5f64, 400, shownFilter) + 1.0f64}
+      p.rect(caret, 340.0f64, 1.0f64, 15.0f64, text_bright())
+    }
+    if(app.filter.count() > 0) {
+      p.canvas.fillCircle(12.0f64 + fieldWidth - 16.0f64, 347.0f64, 6.0f64, 0x5a5e6affu64)
+      p.canvas.line(12.0f64 + fieldWidth - 18.5f64, 344.5f64, 12.0f64 + fieldWidth - 13.5f64, 349.5f64, 1.3f64, well_black())
+      p.canvas.line(12.0f64 + fieldWidth - 13.5f64, 344.5f64, 12.0f64 + fieldWidth - 18.5f64, 349.5f64, 1.3f64, well_black())
+    }
+  }
+  app.addHit(12.0f64, 332.0f64, fieldWidth, 30.0f64, HitKind.filterField, 0, 0)
+  [f64] menuX{12.0f64 + fieldWidth + 6.0f64}
+  p.button(menuX, 332.0f64, 34.0f64, 30.0f64, app.menuOpen)
+  p.canvas.fillCircle(menuX + 11.5f64, 347.0f64, 1.6f64, text_bright())
+  p.canvas.fillCircle(menuX + 17.0f64, 347.0f64, 1.6f64, text_bright())
+  p.canvas.fillCircle(menuX + 22.5f64, 347.0f64, 1.6f64, text_bright())
+  app.addHit(menuX, 332.0f64, 34.0f64, 30.0f64, HitKind.menuButton, 0, 0)
+
+  // The list in its well: a header naming the playlist, then the rows.
+  [f64] top{list_top()}
+  [f64] bottom{app.listBottom()}
+  p.well(12.0f64, top, 526.0f64, bottom - top, well_black())
+  app.addHit(12.0f64, top, 526.0f64, bottom - top, HitKind.listWell, 0, 0)
+  app.buildRows()
+  app.followPlayback()
+  [f64] bodyTop{top + 1.0f64 + list_header_height()}
+  [f64] viewport{bottom - 1.0f64 - bodyTop}
+  [f64 mut] content{2.0f64}
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    content = content + app.rowHeight(r)
+  }
+  content = content + 8.0f64
+  app.listContent = content
+  if(app.wantListScroll > 0.0f64) {
+    // Where the last run left the list, once the list is that long (or as long as it gets).
+    if(content - viewport >= app.wantListScroll || app.settled()) {
+      app.listScroll = app.wantListScroll
+      app.wantListScroll = 0.0f64
+    }
+  }
+  app.listScroll = limit(app.listScroll, 0.0f64, most(0.0f64, content - viewport))
+  [bool] scrolls{content > viewport}
+  [f64 mut] rowWidth{524.0f64}
+  if(scrolls) {
+    rowWidth = 512.0f64
+  }
+  p.canvas.pushClip(13.0f64, bodyTop, 524.0f64, viewport, 0.0f64)
+  [mut] y{bodyTop + 2.0f64 - app.listScroll}
+  [u64] lcdNow{app.lcd()}
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    [f64] height{app.rowHeight(r)}
+    if(y + height > bodyTop && y < bodyTop + viewport) {
+      app.drawRow(r, 13.0f64, y, rowWidth, height, lcdNow)
+    }
+    y = y + height
+  }
+  if(app.rows.count() == 0) {
+    [mut] empty{stringFrom("This playlist is empty. Drag albums, artists or tracks here from the sources, or double-click them.")}
+    if(shownAt < 0) {
+      empty = stringFrom("No playlist selected.")
+    } else {
+      if(app.filter.count() > 0) {
+        empty = stringFrom("Nothing in this playlist matches “") + own(app.filter) + stringFrom("”.")
+      }
+    }
+    app.drawWrapped(275.0f64, bodyTop + 40.0f64, 420.0f64, empty)
+  }
+  p.canvas.pop()
+  if(scrolls) {
+    app.drawScrollbar(537.0f64 - 12.0f64, bodyTop, viewport, app.listScroll, content)
+  }
+  app.drawListHeader(shownAt, top)
+  // While something is dragged over the list: a dashed frame and what dropping it does.
+  if(app.dragging && app.hovered(12.0f64, top, 526.0f64, bottom - top)) {
+    [u64] accent{app.accent()}
+    p.rect(13.0f64, top + 1.0f64, 524.0f64, bottom - top - 2.0f64, with_alpha(accent, 0.08f64))
+    app.drawDashedFrame(13.0f64, top + 1.0f64, 524.0f64, bottom - top - 2.0f64, accent)
+    [String] text{app.dropLabel()}
+    [f64] textWidth{least(400.0f64, p.width(12.5f64, 600, text))}
+    p.rect(275.0f64 - textWidth / 2.0f64 - 12.0f64, (top + bottom) / 2.0f64 - 14.0f64, textWidth + 24.0f64, 28.0f64, 0x050806d9u64)
+    p.frame(275.0f64 - textWidth / 2.0f64 - 12.0f64, (top + bottom) / 2.0f64 - 14.0f64, textWidth + 24.0f64, 28.0f64, popup_edge())
+    p.textCentered(275.0f64, (top + bottom) / 2.0f64 + 4.5f64, 12.5f64, 600, text_bright(), p.fit(text, 12.5f64, 600, 400.0f64))
+  }
+  if(app.flash.count() > 0) {
+    [f64] textWidth{least(440.0f64, p.width(12.0f64, 400, app.flash))}
+    [f64] fx{275.0f64 - textWidth / 2.0f64 - 12.0f64}
+    p.canvas.shadow(fx, bottom - 38.0f64, textWidth + 24.0f64, 26.0f64, 0.0f64, 16.0f64, 6.0f64, 0x00000080u64)
+    p.rect(fx, bottom - 38.0f64, textWidth + 24.0f64, 26.0f64, popup_black())
+    p.frame(fx, bottom - 38.0f64, textWidth + 24.0f64, 26.0f64, popup_edge())
+    p.textCentered(275.0f64, bottom - 21.0f64, 12.0f64, 400, text_bright(), p.fit(app.flash, 12.0f64, 400, 440.0f64))
+  }
+}
+
+[effects(heap_alloc)]
+playlist_draw_header([Lur mut] app, [i32] shownAt, [f64] top) {
+  [Painter] p{app.paint}
+  [f64] y{top + 1.0f64}
+  p.rect(13.0f64, y, 524.0f64, list_header_height() - 1.0f64, well_black())
+  [bool] playing{app.shownIsPlaying()}
+  [u64] accent{app.accent()}
+  if(playing) {
+    p.rect(13.0f64, y, 524.0f64, list_header_height() - 1.0f64, with_alpha(accent, 0.07f64))
+  }
+  p.rect(13.0f64, y + list_header_height() - 1.0f64, 524.0f64, 1.0f64, 0x1a1d22ffu64)
+  // The playlist's cover: its first album's.
+  [vector<i32>] tracks{app.flatTracks(app.shown.view())}
+  if(tracks.count() > 0) {
+    app.drawCover(app.library.tracks[tracks[0]].albumIndex, 23.0f64, y + 8.0f64, 38.0f64)
+  } else {
+    p.rect(23.0f64, y + 8.0f64, 38.0f64, 38.0f64, 0x1d1f24ffu64)
+    p.frame(23.0f64, y + 8.0f64, 38.0f64, 38.0f64, 0x2a2d33ffu64)
+  }
+  [mut] name{stringFrom("No playlist")}
+  [mut] meta{stringFrom("Pick or create one from the playlist menu")}
+  if(shownAt >= 0) {
+    name = app.playlists[shownAt].name
+    meta = String{}
+    if(playing) {
+      meta = stringFrom("Playing · ")
+    }
+    meta = meta + stringFromI32(tracks.count())
+    if(tracks.count() == 1) {
+      meta.append(" track · ")
+    } else {
+      meta.append(" tracks · ")
+    }
+    meta = meta + clock_text(app.tracksDuration(tracks))
+  }
+  if(app.focus == InputFocus.rename) {
+    p.rect(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, lcd_black())
+    p.frame(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, text_dim())
+    [String] shownName{p.fit(app.renameText, 13.0f64, 600, 440.0f64)}
+    p.text(74.0f64, y + 23.5f64, 13.0f64, 600, text_bright(), shownName)
+    p.rect(74.0f64 + p.width(13.0f64, 600, shownName) + 1.0f64, y + 12.0f64, 1.0f64, 15.0f64, text_bright())
+    app.addHit(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, HitKind.renameField, 0, 0)
+  } else {
+    [mut] nameInk{text_bright()}
+    if(playing) {
+      nameInk = accent
+    }
+    p.text(71.0f64, y + 24.0f64, 13.0f64, 600, nameInk, p.fit(name, 13.0f64, 600, 450.0f64))
+  }
+  p.text(71.0f64, y + 40.0f64, 11.5f64, 400, text_dim(), meta)
+}
+
+// A cover `size` points square: the album's picture, or its colour while it has none.
+[effects(heap_alloc)]
+playlist_draw_cover([Lur mut] app, [i32] album, [f64] x, [f64] y, [f64] size) {
+  [Painter] p{app.paint}
+  if(album < 0) {
+    p.rect(x, y, size, size, 0x1d1f24ffu64)
+    return()
+  }
+  app.loadCover(album)
+  if(app.library.albums[album].image != 0) {
+    p.canvas.image(Image{[handle] app.library.albums[album].image}, x, y, size, size, 0.0f64, 1.0f64)
+  } else {
+    app.drawPlaceholderArt(x, y, size, app.library.albums[album].accent)
+  }
+  p.frame(x, y, size, size, 0x2a2d33ffu64)
+}
+
+[effects(heap_alloc)]
+playlist_draw_row([Lur mut] app, [i32] r, [f64] x, [f64] y, [f64] width, [f64] height, [u64] lcdNow) {
+  [Painter] p{app.paint}
+  [ListRow] row{app.rows[r]}
+  [bool] selected{app.rowKey(r).view().equals(app.listSelection.view())}
+  [i32] playingRowIndex{app.playingRow()}
+  [bool] current{r == playingRowIndex}
+  [u64] accent{app.library.albums[row.album].accent}
+  if(current) {
+    if(row.isAlbum) {
+      p.rect(x, y, width, height, with_alpha(accent, 0.08f64))
+    } else {
+      p.rect(x, y, width, height, with_alpha(accent, 0.14f64))
+    }
+  } else {
+    if(selected) {
+      p.rect(x, y, width, height, 0xffffff12u64)
+      p.rect(x, y, 2.0f64, height, text_dim())
+    }
+  }
+  if(app.hovered(x, y, width, height) && !app.dragging) {
+    p.rect(x, y, width, height, 0xffffff0bu64)
+  }
+  [mut] titleInk{text_normal()}
+  if(selected) {
+    titleInk = text_bright()
+  }
+  if(row.isAlbum) {
+    titleInk = text_bright()
+  }
+  if(current) {
+    titleInk = accent
+  }
+  [mut] durationInk{text_dim()}
+  if(current) {
+    durationInk = accent
+  }
+  [mut] right{x + width - 12.0f64}
+  // Duration, then the source badge, from the right.
+  [f64 mut] seconds{0.0f64}
+  if(row.isAlbum) {
+    seconds = app.library.albums[row.album].duration
+  } else {
+    seconds = app.library.tracks[row.track].duration
+  }
+  [String] duration{clock_text(seconds)}
+  p.textRight(right, y + height / 2.0f64 + 4.5f64, 12.5f64, 400, durationInk, duration)
+  right = right - p.width(12.5f64, 400, duration) - 10.0f64
+  if(!row.nested) {
+    [String] badge{source_badge(app.library.albums[row.album].source)}
+    [f64] badgeWidth{p.spacedWidth(9.0f64, 600, badge, 0.5f64) + 12.0f64}
+    p.canvas.strokeRect(right - badgeWidth + 0.5f64, y + height / 2.0f64 - 7.5f64, badgeWidth - 1.0f64, 15.0f64, 3.0f64, 1.0f64,
+                        popup_edge())
+    p.spaced(right - badgeWidth + 6.0f64, y + height / 2.0f64 + 3.5f64, 9.0f64, 600, text_dim(), badge, 0.5f64)
+    right = right - badgeWidth - 10.0f64
+  }
+  if(!row.isAlbum) {
+    // A rated track shows its stars, small, before the badge; a track without a rating leaves the room to
+    // its title. They are set on the player's stars, not here.
+    [i32] rated{app.ratingOf(row.track)}
+    if(rated > 0) {
+      [f64] pitch{10.0f64}
+      [f64] starsLeft{right - pitch * 5.0f64}
+      [f64] cy{y + height / 2.0f64 + 0.5f64}
+      [u64 mut] starInk{with_alpha(lcdNow, 0.82f64)}
+      if(current) {
+        starInk = accent
+      }
+      for([i32 mut] i{0}; i < 5; ++i) {
+        [f64] sx{starsLeft + pitch * (convert<f64>(i) + 0.5f64)}
+        p.star(sx, cy, 4.5f64, 0xffffff17u64)
+        [i32] halves{rated - i * 2}
+        if(halves >= 2) {
+          p.star(sx, cy, 4.5f64, starInk)
+        }
+        if(halves == 1) {
+          p.canvas.pushClip(sx - 5.5f64, cy - 6.0f64, 5.5f64, 12.0f64, 0.0f64)
+          p.star(sx, cy, 4.5f64, starInk)
+          p.canvas.pop()
+        }
+      }
+      right = starsLeft - 10.0f64
+    }
+  }
+  if(row.isAlbum) {
+    [String] key{app.albumRowKey(row.entry)}
+    [bool] open{app.isOpen(key) || app.filter.count() > 0}
+    p.disclosure(x + 16.0f64, y + height / 2.0f64 - 5.0f64, open, text_dim())
+    app.addKeyHit(x, y, 32.0f64, height, HitKind.listAlbumToggle, r, key)
+    // The cover; while the album plays its record slides half out and turns.
+    [mut] coverX{x + 32.0f64}
+    if(current) {
+      [f64] out{ease_out(app.vinylOut) * 15.0f64}
+      p.vinyl(coverX + 15.0f64 + out, y + height / 2.0f64, 15.0f64, accent, app.spin)
+    }
+    app.drawCover(row.album, coverX, y + height / 2.0f64 - 15.0f64, 30.0f64)
+    [mut] textX{coverX + 40.0f64}
+    if(current) {
+      textX = textX + ease_out(app.vinylOut) * 15.0f64
+    }
+    [Album] album{app.library.albums[row.album]}
+    p.text(textX, y + 18.5f64, 12.5f64, 600, titleInk, p.fit(album.title, 12.5f64, 600, right - textX))
+    [String] sub{stringFrom("Album · ") + own(album.artist) + stringFrom(" · ") + stringFromI32(album.count) +
+                 stringFrom(" tracks")}
+    p.text(textX, y + 33.0f64, 11.0f64, 400, text_dim(), p.fit(sub, 11.0f64, 400, right - textX))
+    app.addHit(x + 32.0f64, y, width - 32.0f64, height, HitKind.listRow, r, 0)
+    return()
+  }
+  // A track: its number (a play mark while it plays), its cover, title and line under it.
+  [mut] numberRight{x + 32.0f64}
+  if(row.nested) {
+    numberRight = x + 66.0f64
+  }
+  if(current) {
+    p.canvas.triangle(numberRight - 9.0f64, y + height / 2.0f64 - 5.0f64, numberRight - 1.0f64, y + height / 2.0f64,
+                      numberRight - 9.0f64, y + height / 2.0f64 + 5.0f64, accent)
+  } else {
+    p.textRight(numberRight, y + height / 2.0f64 + 4.0f64, 11.5f64, 400, text_dim(), two_digits(row.number))
+  }
+  [mut] textX{numberRight + 10.0f64}
+  if(!row.nested) {
+    if(current) {
+      [f64] out{ease_out(app.vinylOut) * 12.0f64}
+      p.vinyl(textX + 12.0f64 + out, y + height / 2.0f64, 12.0f64, accent, app.spin)
+    }
+    app.drawCover(row.album, textX, y + height / 2.0f64 - 12.0f64, 24.0f64)
+    textX = textX + 34.0f64
+    if(current) {
+      textX = textX + ease_out(app.vinylOut) * 12.0f64
+    }
+  }
+  [Track] track{app.library.tracks[row.track]}
+  if(row.nested) {
+    p.text(textX, y + height / 2.0f64 + 4.5f64, 12.5f64, 400, titleInk, p.fit(track.title, 12.5f64, 400, right - textX))
+  } else {
+    p.text(textX, y + 16.5f64, 12.5f64, 400, titleInk, p.fit(track.title, 12.5f64, 400, right - textX))
+    [String] sub{own(track.artist) + stringFrom(" · ") + own(track.album)}
+    p.text(textX, y + 30.5f64, 11.0f64, 400, text_dim(), p.fit(sub, 11.0f64, 400, right - textX))
+  }
+  app.addHit(x, y, width, height, HitKind.listRow, r, 0)
+}
+
+// Centred lines of `text` wrapped to `width`.
+[effects(heap_alloc)]
+playlist_draw_wrapped([Lur] app, [f64] center, [f64] top, [f64] width, [String] text) {
+  [Painter] p{app.paint}
+  [StringView] view{text.view()}
+  [mut] line{String{}}
+  [mut] y{top}
+  [i32] words{view.splitCount(stringFrom(" ").view())}
+  for([i32 mut] w{0}; w < words; ++w) {
+    [String] word{view.splitPart(stringFrom(" ").view(), w).toOwned()}
+    [mut] tried{line}
+    if(tried.count() > 0) {
+      tried.append(" ")
+    }
+    tried = tried + word
+    if(p.width(12.5f64, 400, tried) > width && line.count() > 0) {
+      p.textCentered(center, y, 12.5f64, 400, text_dim(), line)
+      y = y + 18.0f64
+      line = word
+    } else {
+      line = tried
+    }
+  }
+  if(line.count() > 0) {
+    p.textCentered(center, y, 12.5f64, 400, text_dim(), line)
+  }
+}
+
+[effects(none)]
+playlist_draw_scrollbar([Lur] app, [f64] x, [f64] top, [f64] viewport, [f64] scroll, [f64] content) {
+  [Painter] p{app.paint}
+  p.rect(x, top, 12.0f64, viewport, popup_black())
+  [f64] thumbHeight{most(24.0f64, viewport * viewport / content)}
+  [f64] thumbY{top + (viewport - thumbHeight) * scroll / most(1.0f64, content - viewport)}
+  p.canvas.gradient(x, thumbY, 12.0f64, thumbHeight, 0.0f64, 0x4a4d57ffu64, 0x33363effu64, false)
+  p.bevel(x, thumbY, 12.0f64, thumbHeight, 0x666a77ffu64, edge_dark())
+}
+

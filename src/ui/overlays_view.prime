@@ -1,0 +1,233 @@
+// Overlays drawn above the main window: the ••• playlist menu, the playlist picker grid, the drag ghost, and the
+// drop-label helper.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+[effects(heap_alloc)]
+overlays_draw_picker_and_menu([Lur mut] app) {
+  if(app.menuOpen) {
+    app.drawMenu()
+  }
+  if(app.pickerOpen) {
+    app.drawPicker()
+  }
+}
+
+[effects(heap_alloc)]
+overlays_draw_menu([Lur mut] app) {
+  [Painter] p{app.paint}
+  app.addHit(0.0f64, 0.0f64, app.width, app.height, HitKind.menuOutside, 0, 0)
+  [f64] x{538.0f64 - 210.0f64}
+  [f64] y{366.0f64}
+  [bool] has{app.shownIndex() >= 0}
+  [f64] height{10.0f64 + 4.0f64 * 24.0f64 + 11.0f64}
+  p.canvas.shadow(x, y, 210.0f64, height, 0.0f64, 28.0f64, 10.0f64, 0x0000008cu64)
+  p.rect(x, y, 210.0f64, height, popup_black())
+  p.frame(x, y, 210.0f64, height, popup_edge())
+  [mut] itemY{y + 5.0f64}
+  for([i32 mut] i{0}; i < 4; ++i) {
+    if(i == 3) {
+      p.rect(x + 1.0f64, itemY + 5.0f64, 208.0f64, 1.0f64, 0x2e3138ffu64)
+      itemY = itemY + 11.0f64
+    }
+    [mut] label{stringFrom("New Playlist")}
+    [mut] hint{stringFrom("⌘N")}
+    if(i == 1) {
+      label = stringFrom("Rename…")
+      hint = String{}
+    }
+    if(i == 2) {
+      label = stringFrom("Duplicate")
+      hint = String{}
+    }
+    if(i == 3) {
+      label = stringFrom("Delete Playlist")
+      hint = String{}
+    }
+    [bool] enabled{i == 0 || has}
+    [mut] ink{text_bright()}
+    if(i == 3) {
+      ink = 0xff6b6bffu64
+    }
+    if(!enabled) {
+      ink = 0x5a5e6affu64
+    }
+    if(enabled && app.hovered(x + 1.0f64, itemY, 208.0f64, 24.0f64)) {
+      p.rect(x + 1.0f64, itemY, 208.0f64, 24.0f64, 0xffffff0bu64)
+    }
+    p.text(x + 28.0f64, itemY + 16.5f64, 12.5f64, 400, ink, label)
+    p.textRight(x + 198.0f64, itemY + 16.5f64, 11.5f64, 400, text_dim(), hint)
+    if(enabled) {
+      app.addHit(x + 1.0f64, itemY, 208.0f64, 24.0f64, HitKind.menuItem, i, 0)
+    }
+    itemY = itemY + 24.0f64
+  }
+}
+
+// The playlist picker: dropped from the PLAYLIST button, a grid of cards grouped by source.
+[effects(heap_alloc)]
+overlays_draw_picker([Lur mut] app) {
+  [Painter] p{app.paint}
+  app.addHit(0.0f64, 0.0f64, app.width, app.height, HitKind.pickerOutside, 0, 0)
+  [f64] width{452.0f64}
+  [f64] x{app.width / 2.0f64 - width / 2.0f64}
+  [f64] y{322.0f64}
+  [f64] cardWidth{(width - 24.0f64 - 30.0f64) / 4.0f64}
+  [f64] cardHeight{cardWidth - 12.0f64 + 6.0f64 + 8.0f64 + 4.0f64 + 15.0f64 + 13.0f64}
+  // Height: each group a title and rows of four cards.
+  [f64 mut] height{10.0f64}
+  [mut] groups{0}
+  for([i32 mut] s{1}; s <= source_count(); ++s) {
+    [i32] count{app.pickerCount(remainder(s, source_count()))}
+    if(count > 0) {
+      if(groups > 0) {
+        height = height + 8.0f64
+      }
+      height = height + 22.0f64 + convert<f64>((count + 3) / 4) * (cardHeight + 10.0f64) - 10.0f64
+      groups = groups + 1
+    }
+  }
+  height = least(380.0f64, height + 12.0f64)
+  if(groups == 0) {
+    height = 60.0f64
+  }
+  p.canvas.shadow(x, y, width, height, 6.0f64, 36.0f64, 16.0f64, 0x000000a6u64)
+  p.round(x, y, width, height, 6.0f64, popup_edge())
+  p.round(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, 5.0f64, popup_black())
+  p.canvas.pushTransform(app.width / 2.0f64, y, 0.785398f64)
+  p.rect(-5.0f64, -5.0f64, 10.0f64, 10.0f64, popup_edge())
+  p.rect(-4.0f64, -4.0f64, 9.0f64, 9.0f64, popup_black())
+  p.canvas.pop()
+  app.addHit(x, y, width, height, HitKind.none, 0, 0)
+  if(groups == 0) {
+    p.textCentered(app.width / 2.0f64, y + 34.0f64, 12.5f64, 400, text_dim(), stringFrom("No playlists yet."))
+    return()
+  }
+  p.canvas.pushClip(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, 5.0f64)
+  [mut] top{y + 10.0f64}
+  [mut] shownGroups{0}
+  // Server playlists first (one group per source), then this Mac's.
+  for([i32 mut] g{1}; g <= source_count(); ++g) {
+    [i32] s{remainder(g, source_count())}
+    [i32] count{app.pickerCount(s)}
+    if(count > 0) {
+      if(shownGroups > 0) {
+        top = top + 8.0f64
+      }
+      shownGroups = shownGroups + 1
+      [SourceKind] source{source_of_code(s)}
+      [u64] accent{app.accent()}
+      if(s == 0) {
+        p.dot(x + 15.0f64, top + 6.0f64, popup_black(), text_normal())
+      } else {
+        p.dot(x + 15.0f64, top + 6.0f64, accent, accent)
+      }
+      [mut] title{source_name(source).view().toAsciiUpper()}
+      [mut] meta{stringFrom("On this Mac · ") + stringFromI32(count)}
+      if(s != 0) {
+        meta = own(app.sources[s].server) + stringFrom(" · ") + stringFromI32(count)
+      }
+      [f64] titleWidth{p.label(x + 25.0f64, top + 10.0f64, text_normal(), title)}
+      p.text(x + 25.0f64 + titleWidth + 7.0f64, top + 10.0f64, 11.0f64, 400, text_dim(), meta)
+      top = top + 22.0f64
+      [mut] column{0}
+      for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+        if(app.playlists[i].source == source) {
+          [f64] cx{x + 12.0f64 + convert<f64>(column) * (cardWidth + 10.0f64)}
+          app.drawPickerCard(i, cx, top, cardWidth, cardHeight)
+          column = column + 1
+          if(column == 4) {
+            column = 0
+            top = top + cardHeight + 10.0f64
+          }
+        }
+      }
+      if(column > 0) {
+        top = top + cardHeight + 10.0f64
+      }
+      top = top - 10.0f64
+    }
+  }
+  p.canvas.pop()
+}
+
+[i32 effects(none)]
+overlays_picker_count([Lur] app, [i32] s) {
+  [SourceKind] source{source_of_code(s)}
+  [mut] count{0}
+  for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+    if(app.playlists[i].source == source) {
+      count = count + 1
+    }
+  }
+  return(count)
+}
+
+[effects(heap_alloc)]
+overlays_draw_picker_card([Lur mut] app, [i32] i, [f64] x, [f64] y, [f64] width, [f64] height) {
+  [Painter] p{app.paint}
+  [bool] shownHere{app.playlists[i].id.view().equals(app.shown.view())}
+  [bool] playing{app.playlists[i].id.view().equals(app.pq.playingList.view())}
+  [u64 mut] back{0x15171cffu64}
+  [u64 mut] edge{0x2a2d33ffu64}
+  if(shownHere) {
+    back = 0x23262dffu64
+    edge = text_dim()
+  }
+  if(app.hovered(x, y, width, height)) {
+    edge = 0x6a6e7affu64
+  }
+  p.rect(x, y, width, height, back)
+  p.frame(x, y, width, height, edge)
+  [f64] art{width - 12.0f64}
+  [vector<i32>] tracks{app.flatTracks(app.playlists[i].id.view())}
+  if(tracks.count() > 0) {
+    app.drawCover(app.library.tracks[tracks[0]].albumIndex, x + 6.0f64, y + 6.0f64, art)
+  } else {
+    p.rect(x + 6.0f64, y + 6.0f64, art, art, 0x1d1f24ffu64)
+    p.frame(x + 6.0f64, y + 6.0f64, art, art, 0x2a2d33ffu64)
+  }
+  if(playing) {
+    [String] badge{stringFrom("PLAYING")}
+    [f64] badgeWidth{p.spacedWidth(9.5f64, 600, badge, 0.57f64) + 12.0f64}
+    p.rect(x + 11.0f64, y + 6.0f64 + art - 20.0f64, badgeWidth, 15.0f64, 0x050806d1u64)
+    p.spaced(x + 17.0f64, y + 6.0f64 + art - 9.0f64, 9.5f64, 600, app.accent(), badge, 0.57f64)
+  }
+  p.text(x + 6.0f64, y + art + 25.0f64, 12.5f64, 600, text_bright(), p.fit(app.playlists[i].name, 12.5f64, 600, width - 12.0f64))
+  [String] meta{stringFromI32(tracks.count()) + stringFrom(" tracks · ") + clock_text(app.tracksDuration(tracks))}
+  p.text(x + 6.0f64, y + art + 39.0f64, 11.0f64, 400, text_dim(), p.fit(meta, 11.0f64, 400, width - 12.0f64))
+  app.addHit(x, y, width, height, HitKind.pickerTile, i, 0)
+}
+
+// What is being dragged, following the pointer.
+[effects(heap_alloc)]
+overlays_draw_drag_ghost([Lur] app) {
+  if(!app.dragging) {
+    return()
+  }
+  [Painter] p{app.paint}
+  [f64] textWidth{least(260.0f64, p.width(12.0f64, 600, app.dragLabel))}
+  p.canvas.shadow(app.pointerX + 12.0f64, app.pointerY + 8.0f64, textWidth + 20.0f64, 24.0f64, 0.0f64, 12.0f64, 4.0f64, 0x00000099u64)
+  p.rect(app.pointerX + 12.0f64, app.pointerY + 8.0f64, textWidth + 20.0f64, 24.0f64, popup_black())
+  p.frame(app.pointerX + 12.0f64, app.pointerY + 8.0f64, textWidth + 20.0f64, 24.0f64, popup_edge())
+  p.text(app.pointerX + 22.0f64, app.pointerY + 24.0f64, 12.0f64, 600, text_bright(), p.fit(app.dragLabel, 12.0f64, 600, 260.0f64))
+}
+
+[String effects(heap_alloc)]
+overlays_drop_label([Lur] app) {
+  [i32] at{app.shownIndex()}
+  if(at < 0) {
+    return(stringFrom("Pick a playlist first"))
+  }
+  [String] quoted{stringFrom("“") + own(app.playlists[at].name) + stringFrom("”")}
+  if(app.dragKind == DragKind.playlist) {
+    return(stringFrom("Add the tracks of ") + own(app.dragLabel) + stringFrom(" to ") + quoted)
+  }
+  return(stringFrom("Add ") + own(app.dragLabel) + stringFrom(" to ") + quoted)
+}
+

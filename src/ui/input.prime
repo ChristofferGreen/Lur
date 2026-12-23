@@ -1,0 +1,644 @@
+// Main window input handling: pointer, wheel, keyboard, text editing, playlist selection, drag-and-drop, and panel
+// additions.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+
+[effects(heap_alloc)]
+input_mouse_down([Lur mut] app, [f64] x, [f64] y, [i32] clicks, [i32] modifiers) {
+  app.pointerX = x
+  app.pointerY = y
+  [i32] at{app.hitAt(x, y)}
+  if(at < 0) {
+    return()
+  }
+  [Hit] hit{app.hits[at]}
+  app.pressed = hit.kind
+  app.pressedIndex = hit.index
+  app.dragFromX = x
+  app.dragFromY = y
+  if(app.focus != InputFocus.none && hit.kind != HitKind.filterField && hit.kind != HitKind.renameField) {
+    if(app.focus == InputFocus.rename) {
+      app.commitRename()
+    }
+    app.focus = InputFocus.none
+  }
+  if(hit.kind == HitKind.seek && app.current >= 0) {
+    app.seeking = true
+    app.seekTo(app.seekFraction(x) * app.trackDuration())
+  }
+  if(hit.kind == HitKind.volume) {
+    app.volumeDrag = true
+    app.setVolumeAt(x)
+  }
+  if(hit.kind == HitKind.divider) {
+    if(clicks >= 2) {
+      app.sourcesCollapsed = true
+      app.pressed = HitKind.none
+    } else {
+      app.dividerDrag = true
+      app.dragStartY = y
+      app.dragStartHeight = app.navHeight
+    }
+  }
+  if(hit.kind == HitKind.art) {
+    app.follow = true
+    if(app.pq.playingList.count() > 0) {
+      app.shown = app.pq.playingList
+    }
+  }
+  if(hit.kind == HitKind.vizPrevious) {
+    app.vizMode = remainder(app.vizMode + 4, 5)
+  }
+  if(hit.kind == HitKind.vizNext) {
+    app.vizMode = remainder(app.vizMode + 1, 5)
+  }
+  if(hit.kind == HitKind.pickerButton) {
+    app.pickerOpen = !app.pickerOpen
+    app.menuOpen = false
+  }
+  if(hit.kind == HitKind.pickerOutside) {
+    app.pickerOpen = false
+  }
+  if(hit.kind == HitKind.pickerTile) {
+    app.showPlaylist(hit.index)
+    app.pickerOpen = false
+  }
+  if(hit.kind == HitKind.menuButton) {
+    app.menuOpen = !app.menuOpen
+    app.pickerOpen = false
+  }
+  if(hit.kind == HitKind.menuOutside) {
+    app.menuOpen = false
+  }
+  if(hit.kind == HitKind.menuItem) {
+    app.menuOpen = false
+    app.runMenu(hit.index)
+  }
+  if(hit.kind == HitKind.filterField) {
+    app.focus = InputFocus.filter
+    // The clear button at the right end of the field.
+    if(app.filter.count() > 0 && x > 12.0f64 + 486.0f64 - 26.0f64) {
+      app.filter = String{}
+    }
+  }
+  if(hit.kind == HitKind.listAlbumToggle) {
+    app.toggleOpen(hit.key)
+  }
+  if(hit.kind == HitKind.listRow && hit.index < app.rows.count()) {
+    app.listSelection = app.rowKey(hit.index)
+    if(clicks >= 2) {
+      app.playAt(app.shown, app.rows[hit.index].flat)
+    }
+  }
+  if(hit.kind == HitKind.hideSources) {
+    app.sourcesCollapsed = true
+  }
+  if(hit.kind == HitKind.showSources) {
+    app.sourcesCollapsed = false
+    app.clampNavHeight()
+  }
+  if(hit.kind == HitKind.sourceHeader) {
+    app.sources[hit.index].menuOpen = !app.sources[hit.index].menuOpen
+  }
+  if(hit.kind == HitKind.serverRow) {
+    app.sources[hit.index].menuOpen = false
+    app.settings.requested = true
+  }
+  if(hit.kind == HitKind.retry) {
+    app.connectSource(hit.index)
+  }
+  if(hit.kind == HitKind.navPlaylistsToggle) {
+    app.sources[hit.index].playlistsOpen = !app.sources[hit.index].playlistsOpen
+  }
+  if(hit.kind == HitKind.navAlbumsToggle) {
+    app.sources[hit.index].albumsOpen = !app.sources[hit.index].albumsOpen
+  }
+  if(hit.kind == HitKind.navArtistsToggle) {
+    app.sources[hit.index].artistsOpen = !app.sources[hit.index].artistsOpen
+  }
+  if(hit.kind == HitKind.navLetter) {
+    app.pickLetter(hit.index, hit.extra / 100 == 1, remainder(hit.extra, 100))
+  }
+  if(hit.kind == HitKind.navAlbumToggle || hit.kind == HitKind.navArtistToggle) {
+    app.toggleOpen(hit.key)
+  }
+  if(hit.kind == HitKind.navPlaylist) {
+    app.navSelection = hit.key
+    app.showPlaylist(hit.index)
+  }
+  if(hit.kind == HitKind.navAlbum || hit.kind == HitKind.navArtist || hit.kind == HitKind.navTrack) {
+    app.navSelection = hit.key
+    if(clicks >= 2) {
+      app.addFromPanel(hit.kind, hit.index, true)
+      app.pressed = HitKind.none
+    }
+  }
+}
+
+[effects(heap_alloc)]
+input_pointer_moved([Lur mut] app, [f64] x, [f64] y, [bool] pressedButton) {
+  app.pointerX = x
+  app.pointerY = y
+  if(!pressedButton) {
+    app.pressed = HitKind.none
+    app.seeking = false
+    app.volumeDrag = false
+    app.dividerDrag = false
+    app.dragging = false
+  }
+  if(app.seeking) {
+    app.seekTo(app.seekFraction(x) * app.trackDuration())
+  }
+  if(app.volumeDrag) {
+    app.setVolumeAt(x)
+  }
+  if(app.dividerDrag) {
+    app.navHeight = app.dragStartHeight - (y - app.dragStartY)
+    app.clampNavHeight()
+  }
+  // Pulling a row of the panel more than a few points starts a drag towards the playlist.
+  [bool] draggable{app.pressed == HitKind.navAlbum || app.pressed == HitKind.navArtist ||
+                   app.pressed == HitKind.navTrack || app.pressed == HitKind.navPlaylist}
+  if(draggable && !app.dragging && absolute(x - app.dragFromX) + absolute(y - app.dragFromY) > 5.0f64) {
+    app.startDrag()
+  }
+  if(app.overArt() && app.artShown < 1.0f64) {
+    app.ensureTimer()
+  }
+  if(!app.overArt() && app.artShown > 0.0f64) {
+    app.ensureTimer()
+  }
+}
+
+[bool effects(none)]
+input_over_art([Lur] app) {
+  return(inside(app.pointerX, app.pointerY, 12.0f64, 38.0f64, 160.0f64, 160.0f64))
+}
+
+[effects(heap_alloc)]
+input_mouse_up([Lur mut] app, [f64] x, [f64] y) {
+  app.pointerX = x
+  app.pointerY = y
+  [i32] at{app.hitAt(x, y)}
+  [mut] released{HitKind.none}
+  if(at >= 0) {
+    released = app.hits[at].kind
+  }
+  // Buttons act when they are released over themselves.
+  if(released == app.pressed) {
+    if(released == HitKind.previous) {
+      app.previousPressed()
+    }
+    if(released == HitKind.play) {
+      app.playPressed()
+    }
+    if(released == HitKind.pause) {
+      app.pausePressed()
+    }
+    if(released == HitKind.stop) {
+      app.stopPressed()
+    }
+    if(released == HitKind.next) {
+      app.nextPressed()
+    }
+    if(released == HitKind.rating && app.current >= 0) {
+      [mut] halves{app.ratingUnder(x)}
+      if(halves == app.ratingOf(app.current)) {
+        halves = 0
+      }
+      app.setRating(app.current, halves)
+    }
+    if(released == HitKind.shuffle) {
+      app.pq.toggleShuffle()
+      app.dirty = true
+    }
+    if(released == HitKind.repeatToggle) {
+      app.pq.toggleRepeat()
+      app.dirty = true
+    }
+    if(released == HitKind.playlistToggle) {
+      app.setPlaylistOpen(!app.libOpen)
+    }
+    if(released == HitKind.sourceToggle && at >= 0) {
+      // The footer lists a source in the panel or takes it off the list; its music stays where it is. Only a
+      // source that is off is switched on by it.
+      [i32] s{app.hits[at].index}
+      if(app.sources[s].on) {
+        app.sources[s].listed = !app.sources[s].listed
+        app.dirty = true
+      } else {
+        app.setSourceOn(s, true)
+      }
+    }
+  }
+  if(app.dragging && app.hovered(12.0f64, list_top(), 526.0f64, app.listBottom() - list_top())) {
+    app.dropDragged()
+  }
+  app.dragging = false
+  app.seeking = false
+  app.volumeDrag = false
+  if(app.dividerDrag) {
+    app.dividerDrag = false
+    app.dirty = true
+  }
+  app.pressed = HitKind.none
+}
+
+[effects(heap_alloc)]
+input_scrolled([Lur mut] app, [f64] x, [f64] y, [f64] distance) {
+  if(app.pickerOpen || app.menuOpen) {
+    return()
+  }
+  if(inside(x, y, 12.0f64, list_top(), 526.0f64, app.listBottom() - list_top())) {
+    app.listScroll = most(0.0f64, app.listScroll + distance)
+    app.wantListScroll = 0.0f64
+  }
+  if(!app.sourcesCollapsed && inside(x, y, 12.0f64, app.navTop(), 526.0f64, app.navHeight)) {
+    app.navScroll = most(0.0f64, app.navScroll + distance)
+    app.wantNavScroll = 0.0f64
+  }
+}
+
+[effects(heap_alloc)]
+input_key_down([Lur mut] app, [i32] key, [i32] modifiers) {
+  [bool] command{(modifiers & 8) != 0}
+  if(command && (key == 110 || key == 78)) {
+    app.newPlaylist()
+    return()
+  }
+  if(command) {
+    return()
+  }
+  if(app.focus == InputFocus.filter) {
+    app.editText(key, false)
+    return()
+  }
+  if(app.focus == InputFocus.rename) {
+    app.editText(key, true)
+    return()
+  }
+  if(app.pickerOpen || app.menuOpen) {
+    if(key == key_escape()) {
+      app.pickerOpen = false
+      app.menuOpen = false
+    }
+    return()
+  }
+  if(key == 32) {
+    if(app.isPlaying()) {
+      app.pausePressed()
+    } else {
+      app.playPressed()
+    }
+  }
+  if(key == key_left() && app.current >= 0) {
+    app.seekTo(most(0.0f64, app.elapsed() - 5.0f64))
+  }
+  if(key == key_right() && app.current >= 0) {
+    app.seekTo(least(app.trackDuration(), app.elapsed() + 5.0f64))
+  }
+  if(key == key_up() || key == key_down()) {
+    app.moveSelection(key == key_down())
+  }
+  if(key == key_enter()) {
+    [i32] at{app.selectedFlat()}
+    if(at >= 0) {
+      app.playAt(app.shown, at)
+    }
+  }
+  if(key == key_backspace() || key == key_delete()) {
+    app.removeSelected()
+  }
+  if(key == 47 || key == 102) {
+    app.focus = InputFocus.filter
+  }
+}
+
+// Typing in the filter field or the playlist name.
+[effects(heap_alloc)]
+input_edit_text([Lur mut] app, [i32] key, [bool] renaming) {
+  [mut] text{app.filter}
+  if(renaming) {
+    text = app.renameText
+  }
+  if(key == key_escape()) {
+    if(renaming) {
+      app.focus = InputFocus.none
+    } else {
+      if(text.count() > 0) {
+        app.filter = String{}
+      } else {
+        app.focus = InputFocus.none
+      }
+    }
+    return()
+  }
+  if(key == key_enter() || key == -2) {
+    if(renaming) {
+      app.commitRename()
+    } else {
+      app.focus = InputFocus.none
+    }
+    return()
+  }
+  if(key == key_backspace()) {
+    [StringView] view{text.view()}
+    [mut] cut{view.count() - 1}
+    while(cut > 0 && !view.isBoundary(cut)) {
+      cut = cut - 1
+    }
+    if(cut >= 0) {
+      text = view.slice(0, cut).toOwned()
+    }
+  } else {
+    if(key >= 32) {
+      text.pushCodePoint(key)
+    } else {
+      return()
+    }
+  }
+  if(renaming) {
+    app.renameText = text
+  } else {
+    app.filter = text
+    app.listScroll = 0.0f64
+  }
+}
+
+[effects(heap_alloc)]
+input_move_selection([Lur mut] app, [bool] down) {
+  if(app.rows.count() == 0) {
+    return()
+  }
+  [mut] at{-1}
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    if(app.rowKey(r).view().equals(app.listSelection.view())) {
+      at = r
+    }
+  }
+  if(down) {
+    at = least_i32(app.rows.count() - 1, at + 1)
+  } else {
+    at = most_i32(0, at - 1)
+  }
+  app.listSelection = app.rowKey(at)
+  // Keep it in view.
+  [f64 mut] top{0.0f64}
+  for([i32 mut] r{0}; r < at; ++r) {
+    top = top + app.rowHeight(r)
+  }
+  [f64] viewport{app.listBottom() - list_top() - list_header_height() - 10.0f64}
+  if(top < app.listScroll) {
+    app.listScroll = top
+  }
+  if(top + app.rowHeight(at) > app.listScroll + viewport) {
+    app.listScroll = top + app.rowHeight(at) - viewport
+  }
+}
+
+// Delete removes the selected entry; a track inside an album entry removes the whole album.
+[effects(heap_alloc)]
+input_remove_selected([Lur mut] app) {
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    if(app.rowKey(r).view().equals(app.listSelection.view())) {
+      [i32] at{app.shownIndex()}
+      if(at >= 0 && app.playlists[at].source == SourceKind.local) {
+        app.removeEntry(app.rows[r].entry)
+      } else {
+        app.showFlash(stringFrom("Playlists from a server are changed on the server"))
+      }
+      return()
+    }
+  }
+}
+
+[effects(none)]
+input_set_volume_at([Lur mut] app, [f64] x) {
+  [f64] trackX{182.0f64 + 24.0f64}
+  [f64] trackWidth{356.0f64 - 24.0f64}
+  app.volume = clamp_unit((x - trackX - 10.0f64) / (trackWidth - 20.0f64))
+  app.audio.setVolume(app.volume)
+  app.dirty = true
+}
+
+// Opens or shuts the playlist part; the window grows or shrinks with it.
+[effects(heap_alloc)]
+input_set_playlist_open([Lur mut] app, [bool] open) {
+  if(open == app.libOpen) {
+    return()
+  }
+  app.libOpen = open
+  app.pickerOpen = false
+  app.menuOpen = false
+  if(!open) {
+    app.openHeight = app.height
+  }
+  app.applyDesign()
+  app.dirty = true
+}
+
+// The window is drawn 550 units wide and scales as a whole: dragging a corner or a side scales it, between three
+// quarters and three times its size, and dragging the top or bottom edge makes the playlist part longer. Shut, it
+// is as high as the player and only scales.
+[effects(none)]
+input_apply_design([Lur] app) {
+  if(app.libOpen) {
+    app.paint.canvas.setDesign(550.0f64, app.openHeight, 560.0f64, 4000.0f64, 0.75f64, 3.0f64)
+  } else {
+    [f64] shut{convert<f64>(convert<i32>(player_bottom()) + 1)}
+    app.paint.canvas.setDesign(550.0f64, shut, shut, shut, 0.75f64, 3.0f64)
+  }
+}
+
+[effects(heap_alloc)]
+input_show_playlist([Lur mut] app, [i32] index) {
+  if(index < 0 || index >= app.playlists.count()) {
+    return()
+  }
+  app.shown = app.playlists[index].id
+  app.listScroll = 0.0f64
+  app.wantListScroll = 0.0f64
+  app.listSelection = String{}
+  app.filter = String{}
+  if(!app.playlists[index].loaded) {
+    app.loadServerPlaylist(index)
+  }
+  app.dirty = true
+}
+
+[effects(heap_alloc)]
+input_run_menu([Lur mut] app, [i32] choice) {
+  if(choice == 0) {
+    app.newPlaylist()
+  }
+  if(choice == 1) {
+    app.startRename()
+  }
+  if(choice == 2) {
+    app.duplicatePlaylist()
+  }
+  if(choice == 3) {
+    app.deletePlaylist()
+  }
+}
+
+// A click on letter `letter` of the A-Z filter: outside the range extends its nearest end, inside moves the nearest
+// end there, and the only letter of a one-letter range clears it.
+[effects(none)]
+input_pick_letter([Lur mut] app, [i32] s, [bool] artists, [i32] letter) {
+  [mut] from{app.sources[s].albumFrom}
+  [mut] to{app.sources[s].albumTo}
+  if(artists) {
+    from = app.sources[s].artistFrom
+    to = app.sources[s].artistTo
+  }
+  if(from < 0) {
+    from = letter
+    to = letter
+  } else {
+    if(from == letter && to == letter) {
+      from = -1
+      to = -1
+    } else {
+      if(letter < from) {
+        from = letter
+      } else {
+        if(letter > to) {
+          to = letter
+        } else {
+          if(letter - from <= to - letter) {
+            from = letter
+          } else {
+            to = letter
+          }
+        }
+      }
+    }
+  }
+  if(artists) {
+    app.sources[s].artistFrom = from
+    app.sources[s].artistTo = to
+    app.sources[s].artistsOpen = true
+  } else {
+    app.sources[s].albumFrom = from
+    app.sources[s].albumTo = to
+    app.sources[s].albumsOpen = true
+  }
+}
+
+[effects(heap_alloc)]
+input_start_drag([Lur mut] app) {
+  app.dragging = true
+  [i32] index{app.pressedIndex}
+  if(app.pressed == HitKind.navTrack) {
+    app.dragKind = DragKind.track
+    app.dragLabel = stringFrom("“") + own(app.library.tracks[index].title) + stringFrom("”")
+  }
+  if(app.pressed == HitKind.navAlbum) {
+    app.dragKind = DragKind.album
+    app.dragLabel = stringFrom("“") + own(app.library.albums[index].title) + stringFrom("”")
+  }
+  if(app.pressed == HitKind.navArtist) {
+    app.dragKind = DragKind.artist
+    app.dragLabel = stringFrom("everything by ") + own(app.library.artists[index])
+  }
+  if(app.pressed == HitKind.navPlaylist) {
+    app.dragKind = DragKind.playlist
+    app.dragLabel = stringFrom("“") + own(app.playlists[index].name) + stringFrom("”")
+  }
+  app.dragSource = index
+}
+
+[effects(heap_alloc)]
+input_drop_dragged([Lur mut] app) {
+  [HitKind mut] kind{HitKind.none}
+  if(app.dragKind == DragKind.track) {
+    kind = HitKind.navTrack
+  }
+  if(app.dragKind == DragKind.album) {
+    kind = HitKind.navAlbum
+  }
+  if(app.dragKind == DragKind.artist) {
+    kind = HitKind.navArtist
+  }
+  if(app.dragKind == DragKind.playlist) {
+    kind = HitKind.navPlaylist
+  }
+  app.addFromPanel(kind, app.dragSource, true)
+}
+
+// Adds a track, an album, an artist's albums or a playlist's entries to the end of the shown playlist and plays the
+// first of them. A playlist from a server is changed there (Plex keeps it), so only Lur's own take additions here.
+[effects(heap_alloc)]
+input_add_from_panel([Lur mut] app, [HitKind] kind, [i32] index, [bool] play) {
+  [mut] at{app.shownIndex()}
+  if(at >= 0 && app.playlists[at].source != SourceKind.local) {
+    app.showFlash(stringFrom("Server playlists are read-only here; added to a new playlist instead"))
+    at = -1
+  }
+  if(at < 0) {
+    app.newPlaylistQuiet()
+    at = app.shownIndex()
+  }
+  [String] id{app.shown}
+  [i32] start{app.flatTracks(id.view()).count()}
+  [mut] what{String{}}
+  if(kind == HitKind.navTrack) {
+    app.addEntry(id, false, app.library.tracks[index].key)
+    what = stringFrom("“") + own(app.library.tracks[index].title) + stringFrom("”")
+  }
+  if(kind == HitKind.navAlbum) {
+    app.addEntry(id, true, app.library.albums[index].key)
+    what = stringFrom("“") + own(app.library.albums[index].title) + stringFrom("”")
+  }
+  if(kind == HitKind.navArtist) {
+    [mut] added{0}
+    for([i32 mut] a{0}; a < app.library.albums.count(); ++a) {
+      if(source_code(app.library.albums[a].source) == app.library.artistSources[index] &&
+         app.library.albums[a].artist.view().equalsIgnoreAsciiCase(app.library.artists[index].view())) {
+        app.addEntry(id, true, app.library.albums[a].key)
+        added = added + 1
+      }
+    }
+    what = stringFromI32(added) + stringFrom(" albums by ") + own(app.library.artists[index])
+  }
+  if(kind == HitKind.navPlaylist) {
+    [String] from{app.playlists[index].id}
+    [i32] count{app.entries.count()}
+    for([i32 mut] e{0}; e < count; ++e) {
+      if(app.entries[e].playlist.view().equals(from.view())) {
+        app.addEntry(id, app.entries[e].isAlbum, app.entries[e].ref)
+      }
+    }
+    what = stringFrom("the tracks of “") + own(app.playlists[index].name) + stringFrom("”")
+  }
+  app.showFlash(stringFrom("Added ") + what + stringFrom(" to “") + own(app.playlists[app.shownIndex()].name) +
+                 stringFrom("”"))
+  if(play) {
+    app.playAt(id, start)
+  } else {
+    app.refreshQueue()
+  }
+}
+
+[effects(heap_alloc)]
+input_new_playlist_quiet([Lur mut] app) {
+  [mut] playlist{Playlist{}}
+  playlist.id = app.newPlaylistId()
+  playlist.name = stringFrom("New Playlist")
+  [mut] number{2}
+  while(app.nameTaken(playlist.name.view())) {
+    playlist.name = stringFrom("New Playlist ") + stringFromI32(number)
+    number = number + 1
+  }
+  app.shown = playlist.id
+  app.playlists.push(playlist)
+  app.dirty = true
+}
+

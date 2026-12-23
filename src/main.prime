@@ -11,11 +11,11 @@ import /std/math/*
 import /std/json/*
 import /std/ui/native/*
 import /std/ui/canvas/*
-import<"./model.prime">
-import<"./text.prime">
-import<"./genre.prime">
-import<"./draw.prime">
-import<"./ui_types.prime">
+import<"./domain/model.prime">
+import<"./domain/text.prime">
+import<"./domain/genre.prime">
+import<"./ui/draw.prime">
+import<"./ui/types.prime">
 import<"./sources/types.prime">
 import<"./sources/local.prime">
 import<"./sources/plex.prime">
@@ -27,6 +27,11 @@ import<"./domain/playback.prime">
 import<"./domain/ratings.prime">
 import<"./domain/session.prime">
 import<"./app.prime">
+import<"./ui/player_view.prime">
+import<"./ui/playlist_view.prime">
+import<"./ui/sources_view.prime">
+import<"./ui/overlays_view.prime">
+import<"./ui/input.prime">
 
 // The menu bar: the application menu with Settings, Playlist and Controls menus, and the window menu. The items send
 // the commands `Lur.runCommand` knows.

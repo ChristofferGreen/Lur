@@ -5,9 +5,9 @@ import /std/text/*
 import /std/text/view/*
 import /std/test/*
 import /std/ui/native/*
-import<"../../src/model.prime">
-import<"../../src/genre.prime">
-import<"../../src/text.prime">
+import<"../../src/domain/model.prime">
+import<"../../src/domain/genre.prime">
+import<"../../src/domain/text.prime">
 
 [test void effects(heap_alloc)]
 test_one_line() {

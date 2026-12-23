@@ -903,397 +903,77 @@ Lur() {
 
   [mut effects(heap_alloc)]
   drawTitlebar() {
-    [Painter] p{this.paint}
-    p.canvas.gradient(0.0f64, 0.0f64, this.width, 16.0f64, 0.0f64, 0x45484fffu64, 0x34363cffu64, true)
-    p.canvas.gradient(0.0f64, 15.0f64, this.width, 13.0f64, 0.0f64, 0x34363cffu64, 0x2e3036ffu64, true)
-    p.rect(0.0f64, 1.0f64, this.width, 1.0f64, 0xffffff24u64)
-    p.rect(0.0f64, 28.0f64, this.width, 1.0f64, 0x141518ffu64)
-    p.textCentered(this.width / 2.0f64, 19.0f64 - 1.0f64, 13.0f64, 600, 0x0000008cu64, stringFrom("Lur"))
-    p.textCentered(this.width / 2.0f64, 19.0f64, 13.0f64, 600, 0xd9dce1ffu64, stringFrom("Lur"))
-    if(this.drawTrafficLights) {
-      // The platform draws its own window buttons; a render without one shows where they go.
-      p.canvas.fillCircle(16.0f64, 14.0f64, 6.0f64, 0xff5f57ffu64)
-      p.canvas.fillCircle(36.0f64, 14.0f64, 6.0f64, 0xfebc2effu64)
-      p.canvas.fillCircle(56.0f64, 14.0f64, 6.0f64, 0x28c840ffu64)
-    }
-    this.addHit(0.0f64, 0.0f64, this.width, 28.0f64, HitKind.titlebar, 0, 0)
+    player_draw_titlebar(this)
   }
 
-  // The 160-point album art, and on it the visualiser chosen with the buttons that appear on hover.
   [mut effects(heap_alloc)]
   drawArt() {
-    [Painter] p{this.paint}
-    [f64] x{12.0f64}
-    [f64] y{38.0f64}
-    [f64] size{160.0f64}
-    [u64] accent{this.accent()}
-    [u64] lcd{lcd_of(accent)}
-    [i32] album{this.currentAlbum()}
-    p.canvas.shadow(x, y, size, size, 0.0f64, 28.0f64, 0.0f64, with_alpha(accent, 0.35f64))
-    p.rect(x, y, size, size, lcd_black())
-    [bool] scopeView{this.vizMode == 3 || this.vizMode == 4}
-    if(album >= 0 && !scopeView) {
-      this.loadCover(album)
-      if(this.library.albums[album].image != 0) {
-        p.canvas.image(Image{[handle] this.library.albums[album].image}, x + 1.0f64, y + 1.0f64, size - 2.0f64, size - 2.0f64, 0.0f64,
-                       1.0f64)
-      } else {
-        this.drawPlaceholderArt(x + 1.0f64, y + 1.0f64, size - 2.0f64, accent)
-      }
-    }
-    if(album < 0 && !scopeView) {
-      p.textCentered(x + size / 2.0f64, y + size / 2.0f64 + 4.0f64, 11.0f64, 600, text_dim(), stringFrom("No track"))
-    }
-    this.levels = vector<f64>()
-    if(this.vizMode == 1) {
-      // Spectrum bars over the lower part of the art.
-      p.canvas.gradient(x, y + size * 0.4f64, size, size * 0.6f64, 0.0f64, 0x00000000u64, 0x00000099u64, true)
-      [f64] barWidth{(size - 16.0f64 - 23.0f64 * 2.0f64) / 24.0f64}
-      for([i32 mut] i{0}; i < 24; ++i) {
-        [f64] height{64.0f64 * (0.06f64 + this.level(i, 24) * 0.94f64)}
-        p.rect(x + 8.0f64 + convert<f64>(i) * (barWidth + 2.0f64), y + size - 8.0f64 - height, barWidth, height,
-               with_alpha(lcd, 0.85f64))
-      }
-    }
-    if(this.vizMode == 2) {
-      // A halo of bars around the centre.
-      p.canvas.fillCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.75f64 / 2.0f64, 0x00000026u64)
-      p.canvas.fillCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.26f64, 0x0000008cu64)
-      for([i32 mut] i{0}; i < 48; ++i) {
-        [mut] band{i}
-        if(i >= 24) {
-          band = 47 - i
-        }
-        [f64] length{3.0f64 + this.level(band, 24) * 24.0f64}
-        [f64] angle{convert<f64>(i) * 7.5f64 * 3.14159265f64 / 180.0f64}
-        p.canvas.pushTransform(x + size / 2.0f64, y + size / 2.0f64, angle)
-        p.rect(-1.5f64, 34.0f64, 3.0f64, length, with_alpha(lcd, 0.9f64))
-        p.canvas.pop()
-      }
-    }
-    if(this.vizMode == 3) {
-      // Oscilloscope on a grid.
-      for([i32 mut] g{1}; g < 8; ++g) {
-        p.rect(x + convert<f64>(g) * 20.0f64, y + 1.0f64, 1.0f64, size - 2.0f64, 0xffffff0du64)
-        p.rect(x + 1.0f64, y + convert<f64>(g) * 20.0f64, size - 2.0f64, 1.0f64, 0xffffff0du64)
-      }
-      p.rect(x + 1.0f64, y + size / 2.0f64, size - 2.0f64, 1.0f64, 0xffffff1fu64)
-      [i32] points{54}
-      [mut] lastX{x + 1.0f64}
-      [mut] lastY{y + size / 2.0f64}
-      for([i32 mut] i{0}; i < points; ++i) {
-        [f64] px{x + 1.0f64 + (size - 2.0f64) * convert<f64>(i) / convert<f64>(points - 1)}
-        [f64] sample{this.audio.sample(i * 8, points * 8)}
-        [f64] py{y + size / 2.0f64 - sample * 70.0f64}
-        if(i > 0) {
-          p.canvas.line(lastX, lastY, px, py, 1.6f64, lcd)
-        }
-        lastX = px
-        lastY = py
-      }
-    }
-    if(this.vizMode == 4) {
-      // Spectrum analyser with falling peaks.
-      if(this.peaks.count() != 20) {
-        this.peaks = vector<f64>()
-        for([i32 mut] i{0}; i < 20; ++i) {
-          this.peaks.push(0.0f64)
-        }
-      }
-      [f64] areaTop{y + 12.0f64}
-      [f64] areaHeight{size - 52.0f64}
-      [f64] barWidth{(size - 20.0f64 - 19.0f64 * 3.0f64) / 20.0f64}
-      for([i32 mut] i{0}; i < 20; ++i) {
-        [f64] value{0.04f64 + this.level(i, 20) * 0.92f64}
-        [f64] height{areaHeight * value}
-        [f64] bx{x + 10.0f64 + convert<f64>(i) * (barWidth + 3.0f64)}
-        p.canvas.gradient(bx, areaTop + areaHeight - height, barWidth, height, 0.0f64, lcd, accent, true)
-        this.peaks[i] = most(value, this.peaks[i] - 0.025f64)
-        p.rect(bx, areaTop + areaHeight - areaHeight * this.peaks[i] - 2.0f64, barWidth, 2.0f64, text_bright())
-      }
-    }
-    p.bevel(x, y, size, size, edge_dark(), edge_light())
-    this.addHit(x, y, size, size, HitKind.art, 0, 0)
-    // The previous / next visualiser buttons and the name of the one shown, while the pointer is over the art.
-    if(this.artShown > 0.0f64) {
-      [f64] alpha{this.artShown}
-      [f64] by{y + size - 6.0f64 - 26.0f64}
-      p.canvas.fillCircle(x + 19.0f64, by + 13.0f64, 13.0f64, with_alpha(0xffffffffu64, 0.2f64 * alpha))
-      p.canvas.fillCircle(x + 19.0f64, by + 13.0f64, 12.0f64, with_alpha(lcd_black(), 0.55f64 * alpha))
-      p.canvas.line(x + 21.0f64, by + 9.5f64, x + 17.5f64, by + 13.0f64, 1.6f64, with_alpha(text_bright(), alpha))
-      p.canvas.line(x + 17.5f64, by + 13.0f64, x + 21.0f64, by + 16.5f64, 1.6f64, with_alpha(text_bright(), alpha))
-      p.canvas.fillCircle(x + size - 19.0f64, by + 13.0f64, 13.0f64, with_alpha(0xffffffffu64, 0.2f64 * alpha))
-      p.canvas.fillCircle(x + size - 19.0f64, by + 13.0f64, 12.0f64, with_alpha(lcd_black(), 0.55f64 * alpha))
-      p.canvas.line(x + size - 21.0f64, by + 9.5f64, x + size - 17.5f64, by + 13.0f64, 1.6f64, with_alpha(text_bright(), alpha))
-      p.canvas.line(x + size - 17.5f64, by + 13.0f64, x + size - 21.0f64, by + 16.5f64, 1.6f64, with_alpha(text_bright(), alpha))
-      [String] name{viz_name(this.vizMode)}
-      [f64] nameWidth{p.spacedWidth(10.0f64, 600, name.view().toAsciiUpper(), 0.4f64) + 14.0f64}
-      p.round(x + size / 2.0f64 - nameWidth / 2.0f64, by + 5.5f64, nameWidth, 15.0f64, 7.5f64, with_alpha(lcd_black(), 0.55f64 * alpha))
-      p.spaced(x + size / 2.0f64 - nameWidth / 2.0f64 + 7.0f64, by + 16.5f64, 10.0f64, 600, with_alpha(text_bright(), alpha),
-               name.view().toAsciiUpper(), 0.4f64)
-      this.addHit(x + 6.0f64, by, 26.0f64, 26.0f64, HitKind.vizPrevious, 0, 0)
-      this.addHit(x + size - 32.0f64, by, 26.0f64, 26.0f64, HitKind.vizNext, 0, 0)
-    }
+    player_draw_art(this)
   }
 
-  // The level of band `band` of `bands`, 0 to 1 (quiet while paused).
   [f64 effects(none)]
   level([i32] band, [i32] bands) {
-    if(this.playback != PlaybackState.playing) {
-      return(0.0f64)
-    }
-    return(this.audio.level(band, bands))
+    return(player_level(this, band, bands))
   }
 
-  // A cover for an album without one: its colour and its initials.
   [effects(heap_alloc)]
   drawPlaceholderArt([f64] x, [f64] y, [f64] size, [u64] accent) {
-    [Painter] p{this.paint}
-    p.canvas.gradient(x, y, size, size, 0.0f64, mix_color(accent, 0x000000ffu64, 0.35f64), mix_color(accent, 0x000000ffu64, 0.75f64),
-                      true)
-    p.canvas.strokeCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.3f64, size * 0.02f64, with_alpha(lcd_of(accent), 0.5f64))
+    player_draw_placeholder_art(this, x, y, size, accent)
   }
 
-  // Loads an album's cover the first time it is drawn: the file next to its tracks, the picture inside its first
-  // file, or a download from its server.
   [mut effects(heap_alloc)]
   loadCover([i32] album) {
-    if(this.library.albums[album].imageTried) {
-      return()
-    }
-    this.library.albums[album].imageTried = true
-    [String] location{this.library.albums[album].artLocation}
-    if(location.view().startsWith(stringFrom("http").view())) {
-      [String] path{this.coverCachePath(album)}
-      [Image] cached{load_image(path)}
-      if(cached.loaded()) {
-        this.useCover(album, cached)
-        return()
-      }
-      [u64] request{http_download(location, String{}, path)}
-      this.trackRequest(request, RequestKind.coverDownload, this.library.albums[album].key)
-      return()
-    }
-    [mut] image{load_image(location)}
-    if(!image.loaded() && location.count() > 0) {
-      [StringView] full{location.view()}
-      [i32] slash{full.lastIndexOf(stringFrom("/").view())}
-      if(slash >= 0) {
-        [String] folder{full.slice(0, slash + 1).toOwned()}
-        image = load_image(folder + stringFrom("cover.jpg"))
-        if(!image.loaded()) {
-          image = load_image(folder + stringFrom("folder.jpg"))
-        }
-        if(!image.loaded()) {
-          image = load_image(folder + stringFrom("Folder.jpg"))
-        }
-        if(!image.loaded()) {
-          image = load_image(folder + stringFrom("front.jpg"))
-        }
-      }
-    }
-    if(!image.loaded() && this.library.albums[album].count > 0) {
-      [i32] first{this.library.trackOf(album, 0)}
-      [String] path{this.coverCachePath(album)}
-      if(media_artwork(this.library.tracks[first].location, path)) {
-        image = load_image(path)
-      }
-    }
-    if(image.loaded()) {
-      this.useCover(album, image)
-    }
+    player_load_cover(this, album)
   }
 
   [mut effects(none)]
   useCover([i32] album, [Image] image) {
-    this.library.albums[album].image = image.handle
-    [u64] accent{image.accent()}
-    if(accent != 0) {
-      this.library.albums[album].accent = legible_accent(accent)
-    }
+    player_use_cover(this, album, image)
   }
 
   [String effects(heap_alloc)]
   coverCachePath([i32] album) {
-    [mut] path{this.dataFolder}
-    path.append("/covers/")
-    [StringView] key{this.library.albums[album].key.view()}
-    for([i32 mut] i{0}; i < key.count(); ++i) {
-      [i32] byte{convert<i32>(key.byteAt(i))}
-      if((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 122)) {
-        path.pushByte(key.byteAt(i))
-      } else {
-        path.append("_")
-      }
-    }
-    path.append(".img")
-    return(path)
+    return(player_cover_cache_path(this, album))
   }
 
-  // The title (sliding back and forth when too long), "artist - album", the facts and the volume.
   [mut effects(heap_alloc)]
   drawNowPlaying() {
-    [Painter] p{this.paint}
-    [f64] x{182.0f64}
-    [f64] column{356.0f64}
-    [mut] title{stringFrom("Lur")}
-    [mut] subtitle{stringFrom("Pick a track to play")}
-    [mut] facts{vector<String>()}
-    [bool] hasTrack{this.current >= 0}
-    if(hasTrack) {
-      [Track] track{this.library.tracks[this.current]}
-      title = track.title
-      subtitle = own(track.artist) + stringFrom(" — ") + own(track.album)
-    }
-    // The title: 21 points; when it is wider than the column it slides to show its end, waits, and slides back.
-    [f64] titleWidth{p.width(21.0f64, 600, title)}
-    p.canvas.pushClip(x, 30.0f64, column, 32.0f64, 0.0f64)
-    [f64 mut] shift{0.0f64}
-    if(titleWidth > column) {
-      [f64] travel{titleWidth - column}
-      [f64] cycle{6.0f64 + travel / 25.0f64}
-      [f64] phase{this.titleClock - round_down(this.titleClock / cycle) * cycle}
-      [f64] t{phase / cycle}
-      if(t > 0.18f64 && t < 0.5f64) {
-        shift = travel * ease_in_out((t - 0.18f64) / 0.32f64)
-      } else {
-        if(t >= 0.5f64 && t < 0.68f64) {
-          shift = travel
-        } else {
-          if(t >= 0.68f64) {
-            shift = travel * (1.0f64 - ease_in_out((t - 0.68f64) / 0.32f64))
-          }
-        }
-      }
-    }
-    p.text(x - shift, 55.5f64, 21.0f64, 600, text_bright(), title)
-    p.canvas.pop()
-    [f64] plays{this.drawPlays(x + column, 76.0f64)}
-    p.text(x, 76.0f64, 13.0f64, 400, text_normal(), p.fit(subtitle, 13.0f64, 400, column - plays))
-    // The facts: two columns of label, dotted leader and value.
-    [mut] year{String{}}
-    [mut] format{String{}}
-    [mut] genre{String{}}
-    [mut] bitrate{String{}}
-    [mut] position{String{}}
-    [mut] stream{String{}}
-    [mut] direct{true}
-    if(hasTrack) {
-      [Track] track{this.library.tracks[this.current]}
-      if(track.year > 0) {
-        year = stringFromI32(track.year)
-      }
-      format = track.format
-      if(track.sampleRate > 0) {
-        format = format + stringFrom(" · ") + khz_text(track.sampleRate)
-      }
-      genre = track.genre
-      if(genre.count() == 0 && track.albumIndex >= 0 && track.albumIndex < this.library.albums.count()) {
-        // A track that names none has its album's: that of the album's other tracks.
-        genre = this.library.albums[track.albumIndex].genre
-      }
-      if(track.bitrate > 0) {
-        bitrate = grouped_number(track.bitrate) + stringFrom(" kbps")
-      }
-      if(this.pq.count() > 0 && this.pq.position >= 0) {
-        position = two_digits(this.pq.position + 1) + stringFrom("/") + two_digits(this.pq.count())
-      }
-      direct = !track.transcode
-      if(direct) {
-        stream = stringFrom("Direct Play")
-      } else {
-        stream = stringFrom("Transcoding")
-      }
-      if(track.source == SourceKind.local) {
-        stream = stringFrom("Local File")
-      }
-    }
-    [f64] half{(column - 18.0f64) / 2.0f64}
-    this.drawFact(x, 100.0f64, half, stringFrom("YEAR"), year)
-    this.drawFact(x + half + 18.0f64, 100.0f64, half, stringFrom("FORMAT"), format)
-    this.drawFact(x, 122.0f64, half, stringFrom("GENRE"), genre)
-    this.drawFact(x + half + 18.0f64, 122.0f64, half, stringFrom("BITRATE"), bitrate)
-    this.drawFact(x, 144.0f64, half, stringFrom("TRACK"), position)
-    this.drawFact(x + half + 18.0f64, 144.0f64, half, stringFrom("STREAM"), stream)
-    if(hasTrack) {
-      [f64] streamWidth{p.width(12.5f64, 500, stream)}
-      [u64] lcd{this.lcd()}
-      if(direct) {
-        p.dot(x + column - streamWidth - 8.0f64, 152.0f64, lcd, lcd)
-      } else {
-        p.dot(x + column - streamWidth - 8.0f64, 152.0f64, window_grey(), text_dim())
-      }
-    }
-    // Volume: a thick slider across the column.
-    [f64] labelWidth{p.label(x, 192.5f64, text_normal(), stringFrom("VOL"))}
-    [f64] trackX{x + labelWidth + 8.0f64}
-    [f64] trackWidth{column - labelWidth - 8.0f64}
-    p.well(trackX, 184.0f64, trackWidth, 10.0f64, well_black())
-    [f64] thumbX{trackX + (trackWidth - 20.0f64) * this.volume}
-    p.canvas.gradient(thumbX, 181.0f64, 20.0f64, 16.0f64, 0.0f64, 0x666a77ffu64, 0x3a3d46ffu64, true)
-    p.bevel(thumbX, 181.0f64, 20.0f64, 16.0f64, 0x8a8e9affu64, edge_dark())
-    this.addHit(trackX - 4.0f64, 178.0f64, trackWidth + 8.0f64, 22.0f64, HitKind.volume, 0, 0)
+    player_draw_now_playing(this)
   }
 
   [effects(heap_alloc)]
   drawFact([f64] x, [f64] top, [f64] width, [String] label, [String] value) {
-    [Painter] p{this.paint}
-    [f64] baseline{top + 12.0f64}
-    [f64] labelWidth{p.label(x, baseline, text_normal(), label)}
-    [mut] shown{value}
-    if(shown.count() == 0) {
-      shown = stringFrom("—")
-    }
-    [f64 mut] reserve{0.0f64}
-    if(label.view().equalsText("STREAM") && value.count() > 0) {
-      reserve = 11.0f64
-    }
-    // A value of several parts (genres, the format and its rate) loses whole parts from its end before it is
-    // cut short.
-    [f64] room{width - labelWidth - 16.0f64 - reserve}
-    [String] between{stringFrom(" · ")}
-    while(p.width(12.5f64, 500, shown) > room && shown.view().contains(between.view())) {
-      [String] shorter{shown.view().slice(0, shown.view().lastIndexOf(between.view())).toOwned()}
-      shown = shorter
-    }
-    [String] fitted{p.fit(shown, 12.5f64, 500, room)}
-    [f64] valueWidth{p.width(12.5f64, 500, fitted)}
-    p.textRight(x + width, baseline, 12.5f64, 500, text_bright(), fitted)
-    // A dotted leader between the label and the value.
-    [f64] from{x + labelWidth + 6.0f64}
-    [f64] to{x + width - valueWidth - 6.0f64 - reserve}
-    [mut] dot{from}
-    while(dot < to) {
-      p.rect(dot, baseline, 1.0f64, 1.0f64, edge_light())
-      dot = dot + 3.0f64
-    }
+    player_draw_fact(this, x, top, width, label, value)
   }
 
-  // The seek bar: delegates rendering to `SeekBarConfig` and registers the hit target.
   [mut effects(heap_alloc)]
   drawSeekBar() {
-    [f64] x{seek_bar_x()}
-    [f64] y{seek_bar_y()}
-    [f64] width{seek_bar_width()}
-    [f64] height{seek_bar_height()}
-    [f64] elapsed{this.elapsed()}
-    [f64] duration{this.trackDuration()}
-    [f64 mut] fraction{0.0f64}
-    if(duration > 0.0f64) {
-      fraction = clamp_unit(elapsed / duration)
-    }
-    [bool] hasTrack{this.current >= 0}
-    [bool] hovered{this.hovered(x, y, width, height)}
-    [bool] over{hasTrack && (this.seeking || hovered)}
-    [vector<f64> mut] levels{vector<f64>()}
-    if(this.seekBar.live && hasTrack) {
-      for([i32 mut] i{0}; i < 14; ++i) {
-        levels.push(this.level(i, 14))
-      }
-    }
-    this.seekBar.drawBar(this.paint, fraction, elapsed, duration, this.accent(), hasTrack, hovered, over,
-                         this.pointerX, this.wave, levels)
-    this.addHit(x, y, width, height, HitKind.seek, 0, 0)
+    player_draw_seek_bar(this)
+  }
+
+  [effects(heap_alloc)]
+  drawSeekTip() {
+    player_draw_seek_tip(this)
+  }
+
+  [f64 effects(none)]
+  trackDuration() {
+    return(player_track_duration(this))
+  }
+
+  [mut effects(heap_alloc)]
+  drawTransport() {
+    player_draw_transport(this)
+  }
+
+  [mut effects(heap_alloc)]
+  drawRating([f64] cx, [f64] cy) {
+    player_draw_rating(this, cx, cy)
+  }
+
+  [i32 effects(none)]
+  ratingUnder([f64] x) {
+    return(player_rating_under(this, x))
   }
 
   // Where a part of the waveform that is `tall` starts: about the middle when mirrored, else up from the floor.
@@ -1336,19 +1016,6 @@ Lur() {
     }
   }
 
-  // While the pointer is over the seek bar, the time it points at, in a box above it (drawn last, over the rest).
-  [effects(heap_alloc)]
-  drawSeekTip() {
-    if(!this.seekBar.tip) {
-      return()
-    }
-    if(this.current < 0 ||
-       !(this.seeking || this.hovered(seek_bar_x(), seek_bar_y(), seek_bar_width(), seek_bar_height()))) {
-      return()
-    }
-    this.seekBar.drawTip(this.paint, this.trackDuration(), this.pointerX)
-  }
-
   [f64 effects(none)]
   seekFraction([f64] px) {
     return(this.seekBar.fraction(px))
@@ -1370,122 +1037,6 @@ Lur() {
   [bool effects(none)]
   seekIsThin() {
     return(this.seekBar.isThinNow())
-  }
-
-  // The playing track's length: what its tags or server say, else what the player found.
-  [f64 effects(none)]
-  trackDuration() {
-    [f64 mut] duration{0.0f64}
-    if(this.current >= 0) {
-      duration = this.library.tracks[this.current].duration
-    }
-    if(duration <= 0.0f64) {
-      duration = this.audio.duration()
-    }
-    return(duration)
-  }
-
-  // Previous, play, pause, stop, next; on the right the Shuffle, Repeat and Playlist toggles; and between them the
-  // five stars of the playing track's rating.
-  [mut effects(heap_alloc)]
-  drawTransport() {
-    [Painter] p{this.paint}
-    [f64] y{258.0f64}
-    for([i32 mut] i{0}; i < 5; ++i) {
-      [f64] bx{12.0f64 + convert<f64>(i) * 42.0f64}
-      [HitKind] kind{transport_kind(i)}
-      [bool] down{this.pressed == kind && this.hovered(bx, y, 40.0f64, 34.0f64)}
-      p.button(bx, y, 40.0f64, 34.0f64, down)
-      [f64] cx{bx + 20.0f64}
-      [f64] cy{y + 17.0f64}
-      [u64] ink{text_bright()}
-      if(i == 0) {
-        p.rect(cx - 6.0f64, cy - 5.0f64, 2.5f64, 10.0f64, ink)
-        p.canvas.triangle(cx + 6.0f64, cy - 5.0f64, cx - 2.5f64, cy, cx + 6.0f64, cy + 5.0f64, ink)
-      }
-      if(i == 1) {
-        p.canvas.triangle(cx - 4.0f64, cy - 5.5f64, cx + 5.5f64, cy, cx - 4.0f64, cy + 5.5f64, ink)
-      }
-      if(i == 2) {
-        p.rect(cx - 4.5f64, cy - 5.0f64, 3.2f64, 10.0f64, ink)
-        p.rect(cx + 1.3f64, cy - 5.0f64, 3.2f64, 10.0f64, ink)
-      }
-      if(i == 3) {
-        p.rect(cx - 4.5f64, cy - 4.5f64, 9.0f64, 9.0f64, ink)
-      }
-      if(i == 4) {
-        p.canvas.triangle(cx - 6.0f64, cy - 5.0f64, cx + 2.5f64, cy, cx - 6.0f64, cy + 5.0f64, ink)
-        p.rect(cx + 3.5f64, cy - 5.0f64, 2.5f64, 10.0f64, ink)
-      }
-      this.addHit(bx, y, 40.0f64, 34.0f64, kind, 0, 0)
-    }
-    [f64 mut] right{538.0f64}
-    right = this.drawToggle(right, y + 6.0f64, stringFrom("PLAYLIST"), this.libOpen, HitKind.playlistToggle, 0)
-    right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("REPEAT"), this.pq.repeatOn, HitKind.repeatToggle, 0)
-    right = this.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("SHUFFLE"), this.pq.shuffle, HitKind.shuffle, 0)
-    // The stars sit in the middle of what is left between the buttons and the toggles.
-    this.drawRating((220.0f64 + right) / 2.0f64, y + 17.0f64)
-  }
-
-  // The playing track's rating as five stars around (cx, cy), half a star at a time. Under the pointer they show
-  // what a press would give; a press on the rating it has takes the rating away.
-  [mut effects(heap_alloc)]
-  drawRating([f64] cx, [f64] cy) {
-    [Painter] p{this.paint}
-    [f64] pitch{17.0f64}
-    [f64] left{cx - pitch * 2.5f64}
-    this.ratingLeft = left
-    [bool] live{this.current >= 0}
-    [mut] shown{0}
-    [u64 mut] ink{this.lcd()}
-    if(live) {
-      shown = this.ratingOf(this.current)
-      if(this.now < this.ratingFlash) {
-        // The server did not take the last one.
-        ink = warm_red()
-      }
-      [bool] over{this.hovered(left - 4.0f64, cy - 13.0f64, pitch * 5.0f64 + 8.0f64, 26.0f64)}
-      if(over && (this.pressed == HitKind.none || this.pressed == HitKind.rating)) {
-        [i32] would{this.ratingUnder(this.pointerX)}
-        if(would != shown) {
-          shown = would
-          ink = mix_color(this.lcd(), 0xffffffffu64, 0.45f64)
-        }
-      }
-      this.addHit(left - 4.0f64, cy - 13.0f64, pitch * 5.0f64 + 8.0f64, 26.0f64, HitKind.rating, 0, 0)
-    }
-    for([i32 mut] i{0}; i < 5; ++i) {
-      [f64] sx{left + pitch * (convert<f64>(i) + 0.5f64)}
-      // An empty star is pressed into the panel: a light edge under a dark shape.
-      p.star(sx, cy + 1.6f64, 8.0f64, 0x41444dffu64)
-      if(live) {
-        p.star(sx, cy + 0.6f64, 8.0f64, 0x15161affu64)
-      } else {
-        p.star(sx, cy + 0.6f64, 8.0f64, 0x202228ffu64)
-      }
-      [i32] halves{shown - i * 2}
-      if(halves >= 2) {
-        p.star(sx, cy + 0.6f64, 8.0f64, ink)
-      }
-      if(halves == 1) {
-        p.canvas.pushClip(sx - 9.0f64, cy - 9.0f64, 9.0f64, 20.0f64, 0.0f64)
-        p.star(sx, cy + 0.6f64, 8.0f64, ink)
-        p.canvas.pop()
-      }
-    }
-  }
-
-  // The rating a press at `x` gives, in half stars: the left half of the third star is 5.
-  [i32 effects(none)]
-  ratingUnder([f64] x) {
-    [mut] halves{convert<i32>(round_down((x - this.ratingLeft) / 8.5f64)) + 1}
-    if(halves < 1) {
-      halves = 1
-    }
-    if(halves > 10) {
-      halves = 10
-    }
-    return(halves)
   }
 
   // --- Ratings ------------------------------------------------------------------------------------------------
@@ -1602,1904 +1153,254 @@ Lur() {
   }
 
   // --- Drawing: the playlist ----------------------------------------------------------------------------------
-
-  // Whether a track passes the filter field: its title, album, artist or genre holds the text.
   [bool effects(heap_alloc)]
   matches([i32] track) {
-    if(this.filter.count() == 0) {
-      return(true)
-    }
-    [String] needle{this.filter.view().trim().toAsciiLower()}
-    [Track] t{this.library.tracks[track]}
-    [String mut] hay{t.title.view().toAsciiLower()}
-    [String] albumText{t.album.view().toAsciiLower()}
-    [String] artistText{t.artist.view().toAsciiLower()}
-    [String] genreText{t.genre.view().toAsciiLower()}
-    hay.append(" ")
-    hay = hay + albumText
-    hay.append(" ")
-    hay = hay + artistText
-    hay.append(" ")
-    hay = hay + genreText
-    return(hay.view().contains(needle.view()))
+    return(playlist_matches(this, track))
   }
 
-  // The rows of the shown playlist: an entry of a single track is a row; an album entry is a row that opens to its
-  // tracks. Rows keep their positions in the flat track list, so filtered rows keep their real numbers.
   [mut effects(heap_alloc)]
   buildRows() {
-    this.rows = vector<ListRow>()
-    [mut] flat{0}
-    [bool] filtering{this.filter.count() > 0}
-    for([i32 mut] e{0}; e < this.entries.count(); ++e) {
-      if(this.entries[e].playlist.view().equals(this.shown.view()) && this.entries[e].index >= 0) {
-        if(this.entries[e].isAlbum) {
-          [i32] album{this.entries[e].index}
-          [i32] count{this.library.albums[album].count}
-          [mut] hits{0}
-          for([i32 mut] k{0}; k < count; ++k) {
-            if(this.matches(this.library.trackOf(album, k))) {
-              hits = hits + 1
-            }
-          }
-          if(hits > 0) {
-            this.rows.push(ListRow{[isAlbum] true, [entry] e, [album] album, [flat] flat})
-            if(filtering || this.isOpen(this.albumRowKey(e))) {
-              for([i32 mut] k{0}; k < count; ++k) {
-                [i32] track{this.library.trackOf(album, k)}
-                if(this.matches(track)) {
-                  this.rows.push(ListRow{[entry] e, [track] track, [album] album, [flat] flat + k, [nested] true,
-                                         [number] k + 1})
-                }
-              }
-            }
-          }
-          flat = flat + count
-        } else {
-          [i32] track{this.entries[e].index}
-          if(this.matches(track)) {
-            this.rows.push(ListRow{[entry] e, [track] track, [album] this.library.tracks[track].albumIndex,
-                                   [flat] flat, [number] flat + 1})
-          }
-          flat = flat + 1
-        }
-      }
-    }
+    playlist_build_rows(this)
   }
 
   [String effects(heap_alloc)]
   albumRowKey([i32] entry) {
-    return(stringFrom("pl:") + own(this.shown) + stringFrom(":") + stringFromI32(entry))
+    return(playlist_album_row_key(this, entry))
   }
 
   [f64 effects(none)]
   rowHeight([i32] row) {
-    if(this.rows[row].isAlbum) {
-      return(album_row_height())
-    }
-    if(this.rows[row].nested) {
-      return(nested_row_height())
-    }
-    return(track_row_height())
+    return(playlist_row_height(this, row))
   }
 
-  // The row of the playing track (or the album row holding it) in the shown playlist, -1 when it is not shown.
   [i32 effects(heap_alloc)]
   playingRow() {
-    if(!this.shownIsPlaying() || this.pq.position < 0) {
-      return(-1)
-    }
-    [mut] found{-1}
-    for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      if(!this.rows[r].isAlbum && this.rows[r].flat == this.pq.position) {
-        found = r
-      }
-    }
-    if(found < 0) {
-      for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-        if(this.rows[r].isAlbum) {
-          [i32] count{this.library.albums[this.rows[r].album].count}
-          if(this.pq.position >= this.rows[r].flat && this.pq.position < this.rows[r].flat + count) {
-            found = r
-          }
-        }
-      }
-    }
-    return(found)
+    return(playlist_playing_row(this))
   }
 
-  // Keeps the playing row in view when the playlist follows playback: opens its album row, and scrolls only when the
-  // row is near an edge.
   [mut effects(heap_alloc)]
   followPlayback() {
-    if(!this.follow || !this.shownIsPlaying()) {
-      this.follow = false
-      return()
-    }
-    this.follow = false
-    for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      if(this.rows[r].isAlbum) {
-        [i32] count{this.library.albums[this.rows[r].album].count}
-        if(this.pq.position >= this.rows[r].flat && this.pq.position < this.rows[r].flat + count &&
-           !this.isOpen(this.albumRowKey(this.rows[r].entry))) {
-          this.setOpen(this.albumRowKey(this.rows[r].entry), true)
-          this.buildRows()
-        }
-      }
-    }
-    [i32] row{this.playingRow()}
-    if(row < 0) {
-      return()
-    }
-    [f64 mut] top{0.0f64}
-    for([i32 mut] r{0}; r < row; ++r) {
-      top = top + this.rowHeight(r)
-    }
-    [f64] viewport{this.listBottom() - list_top() - list_header_height() - 10.0f64}
-    [f64] rowBottom{top + this.rowHeight(row)}
-    if(top < this.listScroll + 24.0f64) {
-      this.listScroll = most(0.0f64, top - 48.0f64)
-    } else {
-      if(rowBottom > this.listScroll + viewport - 24.0f64) {
-        this.listScroll = rowBottom - viewport + 48.0f64
-      }
-    }
+    playlist_follow_playback(this)
   }
 
   [mut effects(heap_alloc)]
   drawPlaylist() {
-    [Painter] p{this.paint}
-    [i32] shownAt{this.shownIndex()}
-    // The divider with the playlist button in its middle.
-    [mut] name{stringFrom("NONE")}
-    if(shownAt >= 0) {
-      name = this.playlists[shownAt].name.view().toAsciiUpper()
-    }
-    [String] label{p.fit(stringFrom("PLAYLIST · ") + name, 10.0f64, 600, 300.0f64)}
-    [f64] labelWidth{p.spacedWidth(10.0f64, 600, label, 1.0f64)}
-    [f64] buttonWidth{labelWidth + 16.0f64 + 15.0f64}
-    [f64] buttonX{this.width / 2.0f64 - buttonWidth / 2.0f64}
-    p.rect(12.0f64, 313.0f64, buttonX - 20.0f64, 1.0f64, edge_dark())
-    p.rect(12.0f64, 314.0f64, buttonX - 20.0f64, 1.0f64, 0x4a4d57ffu64)
-    p.rect(buttonX + buttonWidth + 8.0f64, 313.0f64, 538.0f64 - buttonX - buttonWidth - 8.0f64, 1.0f64, edge_dark())
-    p.rect(buttonX + buttonWidth + 8.0f64, 314.0f64, 538.0f64 - buttonX - buttonWidth - 8.0f64, 1.0f64, 0x4a4d57ffu64)
-    if(this.pickerOpen) {
-      p.rect(buttonX, 304.0f64, buttonWidth, 20.0f64, 0x1d1f24ffu64)
-      p.frame(buttonX, 304.0f64, buttonWidth, 20.0f64, 0x4a4d57ffu64)
-    }
-    [mut] ink{text_bright()}
-    if(this.hovered(buttonX, 304.0f64, buttonWidth, 20.0f64)) {
-      ink = 0xffffffffu64
-    }
-    p.spaced(buttonX + 8.0f64, 318.0f64, 10.0f64, 600, ink, label, 1.0f64)
-    p.chevron(buttonX + buttonWidth - 12.0f64, 314.0f64, this.pickerOpen, text_normal(), 1.4f64)
-    this.addHit(buttonX, 304.0f64, buttonWidth, 20.0f64, HitKind.pickerButton, 0, 0)
-
-    // The filter field and the ••• menu button.
-    [f64] fieldWidth{526.0f64 - 40.0f64}
-    p.well(12.0f64, 332.0f64, fieldWidth, 30.0f64, well_black())
-    if(this.focus == InputFocus.filter) {
-      p.bevel(12.0f64, 332.0f64, fieldWidth, 30.0f64, popup_edge(), text_dim())
-    }
-    p.canvas.strokeCircle(27.5f64, 345.5f64, 4.2f64, 1.4f64, text_dim())
-    p.canvas.line(30.6f64, 348.6f64, 33.8f64, 351.8f64, 1.4f64, text_dim())
-    if(this.filter.count() == 0 && this.focus != InputFocus.filter) {
-      p.text(43.0f64, 351.5f64, 12.5f64, 400, text_dim(), stringFrom("Filter this playlist"))
-    } else {
-      [String] shownFilter{p.fit(this.filter, 12.5f64, 400, fieldWidth - 60.0f64)}
-      p.text(43.0f64, 351.5f64, 12.5f64, 400, text_bright(), shownFilter)
-      if(this.focus == InputFocus.filter) {
-        [f64] caret{43.0f64 + p.width(12.5f64, 400, shownFilter) + 1.0f64}
-        p.rect(caret, 340.0f64, 1.0f64, 15.0f64, text_bright())
-      }
-      if(this.filter.count() > 0) {
-        p.canvas.fillCircle(12.0f64 + fieldWidth - 16.0f64, 347.0f64, 6.0f64, 0x5a5e6affu64)
-        p.canvas.line(12.0f64 + fieldWidth - 18.5f64, 344.5f64, 12.0f64 + fieldWidth - 13.5f64, 349.5f64, 1.3f64, well_black())
-        p.canvas.line(12.0f64 + fieldWidth - 13.5f64, 344.5f64, 12.0f64 + fieldWidth - 18.5f64, 349.5f64, 1.3f64, well_black())
-      }
-    }
-    this.addHit(12.0f64, 332.0f64, fieldWidth, 30.0f64, HitKind.filterField, 0, 0)
-    [f64] menuX{12.0f64 + fieldWidth + 6.0f64}
-    p.button(menuX, 332.0f64, 34.0f64, 30.0f64, this.menuOpen)
-    p.canvas.fillCircle(menuX + 11.5f64, 347.0f64, 1.6f64, text_bright())
-    p.canvas.fillCircle(menuX + 17.0f64, 347.0f64, 1.6f64, text_bright())
-    p.canvas.fillCircle(menuX + 22.5f64, 347.0f64, 1.6f64, text_bright())
-    this.addHit(menuX, 332.0f64, 34.0f64, 30.0f64, HitKind.menuButton, 0, 0)
-
-    // The list in its well: a header naming the playlist, then the rows.
-    [f64] top{list_top()}
-    [f64] bottom{this.listBottom()}
-    p.well(12.0f64, top, 526.0f64, bottom - top, well_black())
-    this.addHit(12.0f64, top, 526.0f64, bottom - top, HitKind.listWell, 0, 0)
-    this.buildRows()
-    this.followPlayback()
-    [f64] bodyTop{top + 1.0f64 + list_header_height()}
-    [f64] viewport{bottom - 1.0f64 - bodyTop}
-    [f64 mut] content{2.0f64}
-    for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      content = content + this.rowHeight(r)
-    }
-    content = content + 8.0f64
-    this.listContent = content
-    if(this.wantListScroll > 0.0f64) {
-      // Where the last run left the list, once the list is that long (or as long as it gets).
-      if(content - viewport >= this.wantListScroll || this.settled()) {
-        this.listScroll = this.wantListScroll
-        this.wantListScroll = 0.0f64
-      }
-    }
-    this.listScroll = limit(this.listScroll, 0.0f64, most(0.0f64, content - viewport))
-    [bool] scrolls{content > viewport}
-    [f64 mut] rowWidth{524.0f64}
-    if(scrolls) {
-      rowWidth = 512.0f64
-    }
-    p.canvas.pushClip(13.0f64, bodyTop, 524.0f64, viewport, 0.0f64)
-    [mut] y{bodyTop + 2.0f64 - this.listScroll}
-    [u64] lcdNow{this.lcd()}
-    for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      [f64] height{this.rowHeight(r)}
-      if(y + height > bodyTop && y < bodyTop + viewport) {
-        this.drawRow(r, 13.0f64, y, rowWidth, height, lcdNow)
-      }
-      y = y + height
-    }
-    if(this.rows.count() == 0) {
-      [mut] empty{stringFrom("This playlist is empty. Drag albums, artists or tracks here from the sources, or double-click them.")}
-      if(shownAt < 0) {
-        empty = stringFrom("No playlist selected.")
-      } else {
-        if(this.filter.count() > 0) {
-          empty = stringFrom("Nothing in this playlist matches “") + own(this.filter) + stringFrom("”.")
-        }
-      }
-      this.drawWrapped(275.0f64, bodyTop + 40.0f64, 420.0f64, empty)
-    }
-    p.canvas.pop()
-    if(scrolls) {
-      this.drawScrollbar(537.0f64 - 12.0f64, bodyTop, viewport, this.listScroll, content)
-    }
-    this.drawListHeader(shownAt, top)
-    // While something is dragged over the list: a dashed frame and what dropping it does.
-    if(this.dragging && this.hovered(12.0f64, top, 526.0f64, bottom - top)) {
-      [u64] accent{this.accent()}
-      p.rect(13.0f64, top + 1.0f64, 524.0f64, bottom - top - 2.0f64, with_alpha(accent, 0.08f64))
-      this.drawDashedFrame(13.0f64, top + 1.0f64, 524.0f64, bottom - top - 2.0f64, accent)
-      [String] text{this.dropLabel()}
-      [f64] textWidth{least(400.0f64, p.width(12.5f64, 600, text))}
-      p.rect(275.0f64 - textWidth / 2.0f64 - 12.0f64, (top + bottom) / 2.0f64 - 14.0f64, textWidth + 24.0f64, 28.0f64, 0x050806d9u64)
-      p.frame(275.0f64 - textWidth / 2.0f64 - 12.0f64, (top + bottom) / 2.0f64 - 14.0f64, textWidth + 24.0f64, 28.0f64, popup_edge())
-      p.textCentered(275.0f64, (top + bottom) / 2.0f64 + 4.5f64, 12.5f64, 600, text_bright(), p.fit(text, 12.5f64, 600, 400.0f64))
-    }
-    if(this.flash.count() > 0) {
-      [f64] textWidth{least(440.0f64, p.width(12.0f64, 400, this.flash))}
-      [f64] fx{275.0f64 - textWidth / 2.0f64 - 12.0f64}
-      p.canvas.shadow(fx, bottom - 38.0f64, textWidth + 24.0f64, 26.0f64, 0.0f64, 16.0f64, 6.0f64, 0x00000080u64)
-      p.rect(fx, bottom - 38.0f64, textWidth + 24.0f64, 26.0f64, popup_black())
-      p.frame(fx, bottom - 38.0f64, textWidth + 24.0f64, 26.0f64, popup_edge())
-      p.textCentered(275.0f64, bottom - 21.0f64, 12.0f64, 400, text_bright(), p.fit(this.flash, 12.0f64, 400, 440.0f64))
-    }
+    playlist_draw(this)
   }
 
   [mut effects(heap_alloc)]
   drawListHeader([i32] shownAt, [f64] top) {
-    [Painter] p{this.paint}
-    [f64] y{top + 1.0f64}
-    p.rect(13.0f64, y, 524.0f64, list_header_height() - 1.0f64, well_black())
-    [bool] playing{this.shownIsPlaying()}
-    [u64] accent{this.accent()}
-    if(playing) {
-      p.rect(13.0f64, y, 524.0f64, list_header_height() - 1.0f64, with_alpha(accent, 0.07f64))
-    }
-    p.rect(13.0f64, y + list_header_height() - 1.0f64, 524.0f64, 1.0f64, 0x1a1d22ffu64)
-    // The playlist's cover: its first album's.
-    [vector<i32>] tracks{this.flatTracks(this.shown.view())}
-    if(tracks.count() > 0) {
-      this.drawCover(this.library.tracks[tracks[0]].albumIndex, 23.0f64, y + 8.0f64, 38.0f64)
-    } else {
-      p.rect(23.0f64, y + 8.0f64, 38.0f64, 38.0f64, 0x1d1f24ffu64)
-      p.frame(23.0f64, y + 8.0f64, 38.0f64, 38.0f64, 0x2a2d33ffu64)
-    }
-    [mut] name{stringFrom("No playlist")}
-    [mut] meta{stringFrom("Pick or create one from the playlist menu")}
-    if(shownAt >= 0) {
-      name = this.playlists[shownAt].name
-      meta = String{}
-      if(playing) {
-        meta = stringFrom("Playing · ")
-      }
-      meta = meta + stringFromI32(tracks.count())
-      if(tracks.count() == 1) {
-        meta.append(" track · ")
-      } else {
-        meta.append(" tracks · ")
-      }
-      meta = meta + clock_text(this.tracksDuration(tracks))
-    }
-    if(this.focus == InputFocus.rename) {
-      p.rect(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, lcd_black())
-      p.frame(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, text_dim())
-      [String] shownName{p.fit(this.renameText, 13.0f64, 600, 440.0f64)}
-      p.text(74.0f64, y + 23.5f64, 13.0f64, 600, text_bright(), shownName)
-      p.rect(74.0f64 + p.width(13.0f64, 600, shownName) + 1.0f64, y + 12.0f64, 1.0f64, 15.0f64, text_bright())
-      this.addHit(69.0f64, y + 9.0f64, 457.0f64, 20.0f64, HitKind.renameField, 0, 0)
-    } else {
-      [mut] nameInk{text_bright()}
-      if(playing) {
-        nameInk = accent
-      }
-      p.text(71.0f64, y + 24.0f64, 13.0f64, 600, nameInk, p.fit(name, 13.0f64, 600, 450.0f64))
-    }
-    p.text(71.0f64, y + 40.0f64, 11.5f64, 400, text_dim(), meta)
+    playlist_draw_header(this, shownAt, top)
   }
 
-  // A cover `size` points square: the album's picture, or its colour while it has none.
   [mut effects(heap_alloc)]
   drawCover([i32] album, [f64] x, [f64] y, [f64] size) {
-    [Painter] p{this.paint}
-    if(album < 0) {
-      p.rect(x, y, size, size, 0x1d1f24ffu64)
-      return()
-    }
-    this.loadCover(album)
-    if(this.library.albums[album].image != 0) {
-      p.canvas.image(Image{[handle] this.library.albums[album].image}, x, y, size, size, 0.0f64, 1.0f64)
-    } else {
-      this.drawPlaceholderArt(x, y, size, this.library.albums[album].accent)
-    }
-    p.frame(x, y, size, size, 0x2a2d33ffu64)
+    playlist_draw_cover(this, album, x, y, size)
   }
 
   [mut effects(heap_alloc)]
   drawRow([i32] r, [f64] x, [f64] y, [f64] width, [f64] height, [u64] lcdNow) {
-    [Painter] p{this.paint}
-    [ListRow] row{this.rows[r]}
-    [bool] selected{this.rowKey(r).view().equals(this.listSelection.view())}
-    [i32] playingRowIndex{this.playingRow()}
-    [bool] current{r == playingRowIndex}
-    [u64] accent{this.library.albums[row.album].accent}
-    if(current) {
-      if(row.isAlbum) {
-        p.rect(x, y, width, height, with_alpha(accent, 0.08f64))
-      } else {
-        p.rect(x, y, width, height, with_alpha(accent, 0.14f64))
-      }
-    } else {
-      if(selected) {
-        p.rect(x, y, width, height, 0xffffff12u64)
-        p.rect(x, y, 2.0f64, height, text_dim())
-      }
-    }
-    if(this.hovered(x, y, width, height) && !this.dragging) {
-      p.rect(x, y, width, height, 0xffffff0bu64)
-    }
-    [mut] titleInk{text_normal()}
-    if(selected) {
-      titleInk = text_bright()
-    }
-    if(row.isAlbum) {
-      titleInk = text_bright()
-    }
-    if(current) {
-      titleInk = accent
-    }
-    [mut] durationInk{text_dim()}
-    if(current) {
-      durationInk = accent
-    }
-    [mut] right{x + width - 12.0f64}
-    // Duration, then the source badge, from the right.
-    [f64 mut] seconds{0.0f64}
-    if(row.isAlbum) {
-      seconds = this.library.albums[row.album].duration
-    } else {
-      seconds = this.library.tracks[row.track].duration
-    }
-    [String] duration{clock_text(seconds)}
-    p.textRight(right, y + height / 2.0f64 + 4.5f64, 12.5f64, 400, durationInk, duration)
-    right = right - p.width(12.5f64, 400, duration) - 10.0f64
-    if(!row.nested) {
-      [String] badge{source_badge(this.library.albums[row.album].source)}
-      [f64] badgeWidth{p.spacedWidth(9.0f64, 600, badge, 0.5f64) + 12.0f64}
-      p.canvas.strokeRect(right - badgeWidth + 0.5f64, y + height / 2.0f64 - 7.5f64, badgeWidth - 1.0f64, 15.0f64, 3.0f64, 1.0f64,
-                          popup_edge())
-      p.spaced(right - badgeWidth + 6.0f64, y + height / 2.0f64 + 3.5f64, 9.0f64, 600, text_dim(), badge, 0.5f64)
-      right = right - badgeWidth - 10.0f64
-    }
-    if(!row.isAlbum) {
-      // A rated track shows its stars, small, before the badge; a track without a rating leaves the room to
-      // its title. They are set on the player's stars, not here.
-      [i32] rated{this.ratingOf(row.track)}
-      if(rated > 0) {
-        [f64] pitch{10.0f64}
-        [f64] starsLeft{right - pitch * 5.0f64}
-        [f64] cy{y + height / 2.0f64 + 0.5f64}
-        [u64 mut] starInk{with_alpha(lcdNow, 0.82f64)}
-        if(current) {
-          starInk = accent
-        }
-        for([i32 mut] i{0}; i < 5; ++i) {
-          [f64] sx{starsLeft + pitch * (convert<f64>(i) + 0.5f64)}
-          p.star(sx, cy, 4.5f64, 0xffffff17u64)
-          [i32] halves{rated - i * 2}
-          if(halves >= 2) {
-            p.star(sx, cy, 4.5f64, starInk)
-          }
-          if(halves == 1) {
-            p.canvas.pushClip(sx - 5.5f64, cy - 6.0f64, 5.5f64, 12.0f64, 0.0f64)
-            p.star(sx, cy, 4.5f64, starInk)
-            p.canvas.pop()
-          }
-        }
-        right = starsLeft - 10.0f64
-      }
-    }
-    if(row.isAlbum) {
-      [String] key{this.albumRowKey(row.entry)}
-      [bool] open{this.isOpen(key) || this.filter.count() > 0}
-      p.disclosure(x + 16.0f64, y + height / 2.0f64 - 5.0f64, open, text_dim())
-      this.addKeyHit(x, y, 32.0f64, height, HitKind.listAlbumToggle, r, key)
-      // The cover; while the album plays its record slides half out and turns.
-      [mut] coverX{x + 32.0f64}
-      if(current) {
-        [f64] out{ease_out(this.vinylOut) * 15.0f64}
-        p.vinyl(coverX + 15.0f64 + out, y + height / 2.0f64, 15.0f64, accent, this.spin)
-      }
-      this.drawCover(row.album, coverX, y + height / 2.0f64 - 15.0f64, 30.0f64)
-      [mut] textX{coverX + 40.0f64}
-      if(current) {
-        textX = textX + ease_out(this.vinylOut) * 15.0f64
-      }
-      [Album] album{this.library.albums[row.album]}
-      p.text(textX, y + 18.5f64, 12.5f64, 600, titleInk, p.fit(album.title, 12.5f64, 600, right - textX))
-      [String] sub{stringFrom("Album · ") + own(album.artist) + stringFrom(" · ") + stringFromI32(album.count) +
-                   stringFrom(" tracks")}
-      p.text(textX, y + 33.0f64, 11.0f64, 400, text_dim(), p.fit(sub, 11.0f64, 400, right - textX))
-      this.addHit(x + 32.0f64, y, width - 32.0f64, height, HitKind.listRow, r, 0)
-      return()
-    }
-    // A track: its number (a play mark while it plays), its cover, title and line under it.
-    [mut] numberRight{x + 32.0f64}
-    if(row.nested) {
-      numberRight = x + 66.0f64
-    }
-    if(current) {
-      p.canvas.triangle(numberRight - 9.0f64, y + height / 2.0f64 - 5.0f64, numberRight - 1.0f64, y + height / 2.0f64,
-                        numberRight - 9.0f64, y + height / 2.0f64 + 5.0f64, accent)
-    } else {
-      p.textRight(numberRight, y + height / 2.0f64 + 4.0f64, 11.5f64, 400, text_dim(), two_digits(row.number))
-    }
-    [mut] textX{numberRight + 10.0f64}
-    if(!row.nested) {
-      if(current) {
-        [f64] out{ease_out(this.vinylOut) * 12.0f64}
-        p.vinyl(textX + 12.0f64 + out, y + height / 2.0f64, 12.0f64, accent, this.spin)
-      }
-      this.drawCover(row.album, textX, y + height / 2.0f64 - 12.0f64, 24.0f64)
-      textX = textX + 34.0f64
-      if(current) {
-        textX = textX + ease_out(this.vinylOut) * 12.0f64
-      }
-    }
-    [Track] track{this.library.tracks[row.track]}
-    if(row.nested) {
-      p.text(textX, y + height / 2.0f64 + 4.5f64, 12.5f64, 400, titleInk, p.fit(track.title, 12.5f64, 400, right - textX))
-    } else {
-      p.text(textX, y + 16.5f64, 12.5f64, 400, titleInk, p.fit(track.title, 12.5f64, 400, right - textX))
-      [String] sub{own(track.artist) + stringFrom(" · ") + own(track.album)}
-      p.text(textX, y + 30.5f64, 11.0f64, 400, text_dim(), p.fit(sub, 11.0f64, 400, right - textX))
-    }
-    this.addHit(x, y, width, height, HitKind.listRow, r, 0)
+    playlist_draw_row(this, r, x, y, width, height, lcdNow)
   }
 
-  // Centred lines of `text` wrapped to `width`.
   [effects(heap_alloc)]
   drawWrapped([f64] center, [f64] top, [f64] width, [String] text) {
-    [Painter] p{this.paint}
-    [StringView] view{text.view()}
-    [mut] line{String{}}
-    [mut] y{top}
-    [i32] words{view.splitCount(stringFrom(" ").view())}
-    for([i32 mut] w{0}; w < words; ++w) {
-      [String] word{view.splitPart(stringFrom(" ").view(), w).toOwned()}
-      [mut] tried{line}
-      if(tried.count() > 0) {
-        tried.append(" ")
-      }
-      tried = tried + word
-      if(p.width(12.5f64, 400, tried) > width && line.count() > 0) {
-        p.textCentered(center, y, 12.5f64, 400, text_dim(), line)
-        y = y + 18.0f64
-        line = word
-      } else {
-        line = tried
-      }
-    }
-    if(line.count() > 0) {
-      p.textCentered(center, y, 12.5f64, 400, text_dim(), line)
-    }
+    playlist_draw_wrapped(this, center, top, width, text)
   }
 
   [effects(none)]
   drawScrollbar([f64] x, [f64] top, [f64] viewport, [f64] scroll, [f64] content) {
-    [Painter] p{this.paint}
-    p.rect(x, top, 12.0f64, viewport, popup_black())
-    [f64] thumbHeight{most(24.0f64, viewport * viewport / content)}
-    [f64] thumbY{top + (viewport - thumbHeight) * scroll / most(1.0f64, content - viewport)}
-    p.canvas.gradient(x, thumbY, 12.0f64, thumbHeight, 0.0f64, 0x4a4d57ffu64, 0x33363effu64, false)
-    p.bevel(x, thumbY, 12.0f64, thumbHeight, 0x666a77ffu64, edge_dark())
+    playlist_draw_scrollbar(this, x, top, viewport, scroll, content)
   }
 
   // --- Drawing: the sources panel -----------------------------------------------------------------------------
-
   [mut effects(heap_alloc)]
   drawSources() {
-    [Painter] p{this.paint}
-    [f64] bottom{this.listBottom()}
-    if(this.sourcesCollapsed) {
-      // A slim bar that brings the panel back.
-      [f64] y{bottom + 8.0f64}
-      p.well(12.0f64, y, 526.0f64, 26.0f64, well_black())
-      if(this.hovered(12.0f64, y, 526.0f64, 26.0f64)) {
-        p.rect(13.0f64, y + 1.0f64, 524.0f64, 24.0f64, 0xffffff0bu64)
-      }
-      [f64] labelWidth{p.label(22.0f64, y + 16.5f64, text_normal(), stringFrom("SOURCES"))}
-      p.text(22.0f64 + labelWidth + 8.0f64, y + 17.0f64, 11.5f64, 400, text_dim(), p.fit(this.sourceNames(), 11.5f64, 400, 400.0f64))
-      p.chevron(524.0f64, y + 13.0f64, true, text_normal(), 1.4f64)
-      this.addHit(12.0f64, y, 526.0f64, 26.0f64, HitKind.showSources, 0, 0)
-      return()
-    }
-    // The divider: drag it to share the height between the list and the panel; the arrow tucks the panel away.
-    [f64] dividerY{bottom}
-    [u64 mut] grip{0x6a6e7affu64}
-    if(this.dividerDrag) {
-      grip = this.lcd()
-    }
-    for([i32 mut] i{0}; i < 2; ++i) {
-      p.rect(253.0f64, dividerY + 4.5f64 + convert<f64>(i) * 3.0f64, 44.0f64, 1.0f64, grip)
-      p.rect(253.0f64, dividerY + 5.5f64 + convert<f64>(i) * 3.0f64, 44.0f64, 1.0f64, edge_dark())
-    }
-    this.addHit(32.0f64, dividerY, 486.0f64, 14.0f64, HitKind.divider, 0, 0)
-    [u64 mut] arrowInk{0x5a5e6affu64}
-    if(this.hovered(518.0f64, dividerY, 20.0f64, 14.0f64)) {
-      arrowInk = text_bright()
-    }
-    p.chevron(533.5f64, dividerY + 7.0f64, false, arrowInk, 1.5f64)
-    this.addHit(518.0f64, dividerY, 20.0f64, 14.0f64, HitKind.hideSources, 0, 0)
-
-    // The panel: one section per source that is on.
-    [f64] top{this.navTop()}
-    p.well(12.0f64, top, 526.0f64, this.navHeight, well_black())
-    this.addHit(12.0f64, top, 526.0f64, this.navHeight, HitKind.navWell, 0, 0)
-    [f64] viewport{this.navHeight - 2.0f64}
-    [bool] scrolls{this.navContent > viewport}
-    [f64 mut] rowWidth{524.0f64}
-    if(scrolls) {
-      rowWidth = 512.0f64
-    }
-    p.canvas.pushClip(13.0f64, top + 1.0f64, 524.0f64, viewport, 0.0f64)
-    [mut] y{top + 7.0f64 - this.navScroll}
-    [mut] shownSections{0}
-    for([i32 mut] s{0}; s < source_count(); ++s) {
-      if(this.sources[s].on && this.sources[s].listed) {
-        if(shownSections > 0) {
-          y = y + 6.0f64
-          p.rect(13.0f64, y, rowWidth, 1.0f64, 0x1f2227ffu64)
-          y = y + 6.0f64
-        }
-        y = this.drawSourceSection(s, 13.0f64, y, rowWidth, top + 1.0f64, top + 1.0f64 + viewport)
-        shownSections = shownSections + 1
-      }
-    }
-    if(shownSections == 0) {
-      p.textCentered(275.0f64, top + 30.0f64, 12.5f64, 400, text_dim(), stringFrom("No sources are listed. Pick one below."))
-    }
-    this.navContent = y + this.navScroll - top + 6.0f64
-    if(this.wantNavScroll > 0.0f64) {
-      if(this.navContent - viewport >= this.wantNavScroll || this.settled()) {
-        this.navScroll = this.wantNavScroll
-        this.wantNavScroll = 0.0f64
-      }
-    }
-    this.navScroll = limit(this.navScroll, 0.0f64, most(0.0f64, this.navContent - viewport))
-    p.canvas.pop()
-    if(scrolls) {
-      this.drawScrollbar(537.0f64 - 12.0f64, top + 1.0f64, viewport, this.navScroll, this.navContent)
-    }
-
-    // The footer: which sources are listed above, drawn like the Shuffle and Repeat toggles. A button takes a
-    // source's section away or brings it back; the source itself goes on and off in Settings.
-    [f64] footerY{top + this.navHeight + 6.0f64}
-    p.label(14.0f64, footerY + 14.5f64, text_normal(), stringFrom("SOURCES"))
-    [f64 mut] right{538.0f64}
-    for([i32 mut] s{source_count() - 1}; s >= 0; --s) {
-      right = this.drawToggle(right, footerY, source_badge(source_of_code(s)),
-                              this.sources[s].on && this.sources[s].listed, HitKind.sourceToggle, s) - 2.0f64
-    }
+    sources_draw(this)
   }
 
   [String effects(heap_alloc)]
   sourceNames() {
-    [mut] names{String{}}
-    for([i32 mut] s{0}; s < source_count(); ++s) {
-      if(this.sources[s].on && this.sources[s].listed) {
-        if(names.count() > 0) {
-          names.append(", ")
-        }
-        names = names + source_name(source_of_code(s))
-      }
-    }
-    if(names.count() == 0) {
-      names = stringFrom("None listed")
-    }
-    return(names)
+    return(sources_names(this))
   }
 
-  // Whether a row at y..y+height is inside the visible part of the panel (rows outside are skipped, not drawn).
   [bool effects(none)]
   rowVisible([f64] y, [f64] height, [f64] clipTop, [f64] clipBottom) {
-    return(y + height > clipTop && y < clipBottom)
+    return(sources_row_visible(this, y, height, clipTop, clipBottom))
   }
 
-  // A row's background: selected rows lighter, the playing track in the album colour, the hovered one a little lighter.
   [effects(heap_alloc)]
   navRowBack([f64] x, [f64] y, [f64] width, [f64] height, [String] key, [bool] playing, [u64] accent) {
-    [Painter] p{this.paint}
-    if(playing) {
-      p.rect(x, y, width, height, with_alpha(accent, 0.14f64))
-    } else {
-      if(key.count() > 0 && key.view().equals(this.navSelection.view())) {
-        p.rect(x, y, width, height, 0xffffff12u64)
-      }
-    }
-    if(this.hovered(x, y, width, height) && !this.dragging) {
-      p.rect(x, y, width, height, 0xffffff0bu64)
-    }
+    sources_nav_row_back(this, x, y, width, height, key, playing, accent)
   }
 
-  // One source: its header (service, server, status), then Playlists, Albums and Artists. Returns the y after it.
   [mut effects(heap_alloc)]
   drawSourceSection([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
-    [Painter] p{this.paint}
-    [SourceKind] source{source_of_code(s)}
-    [u64] lcd{this.lcd()}
-    [mut] y{top}
-    // The header.
-    if(this.rowVisible(y, 23.0f64, clipTop, clipBottom)) {
-      this.navRowBack(x, y, width, 23.0f64, String{}, false, 0)
-      p.canvas.strokeRect(x + 11.0f64, y + 4.0f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, text_normal())
-      p.canvas.strokeRect(x + 11.0f64, y + 10.5f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, text_normal())
-      p.canvas.fillCircle(x + 13.5f64, y + 6.25f64, 0.9f64, lcd)
-      p.canvas.fillCircle(x + 13.5f64, y + 12.75f64, 0.9f64, lcd)
-      [String] service{source_name(source)}
-      p.text(x + 30.0f64, y + 15.0f64, 12.5f64, 600, text_bright(), service)
-      [f64] serviceWidth{p.width(12.5f64, 600, service)}
-      [String] server{p.fit(this.sources[s].server, 12.5f64, 400, 220.0f64)}
-      p.text(x + 38.0f64 + serviceWidth, y + 15.0f64, 12.5f64, 400, text_dim(), server)
-      [f64] serverRight{x + 38.0f64 + serviceWidth + p.width(12.5f64, 400, server)}
-      p.chevron(serverRight + 12.5f64, y + 10.5f64, this.sources[s].menuOpen, text_dim(), 1.3f64)
-      [mut] status{stringFrom("Off")}
-      [u64 mut] dotFill{0x00000000u64}
-      [mut] dotRing{text_dim()}
-      if(this.sources[s].status == SourceStatus.connected) {
-        status = stringFrom("Connected")
-        dotFill = lcd
-        dotRing = lcd
-        if(this.sources[s].loading) {
-          // Its library is still coming in: what is there can be used.
-          status = this.readingShare(s)
-          dotFill = with_alpha(lcd, 0.6f64 + 0.4f64 * sine(this.now / 160.0f64))
-          dotRing = dotFill
-        }
-      }
-      if(this.sources[s].status == SourceStatus.connecting) {
-        status = stringFrom("Reconnecting…")
-        [f64] pulse{0.6f64 + 0.4f64 * sine(this.now / 160.0f64)}
-        dotFill = with_alpha(text_normal(), pulse)
-        dotRing = dotFill
-      }
-      if(this.sources[s].status == SourceStatus.offline) {
-        status = stringFrom("Offline")
-      }
-      [f64] statusWidth{p.width(11.5f64, 400, status)}
-      p.textRight(x + width - 10.0f64, y + 15.0f64, 11.5f64, 400, text_dim(), status)
-      p.dot(x + width - 10.0f64 - statusWidth - 9.0f64, y + 11.0f64, dotFill, dotRing)
-      this.addHit(x, y, width, 23.0f64, HitKind.sourceHeader, s, 0)
-    }
-    y = y + 23.0f64
-    // The server menu under the header: the server it reads, and Settings to change it.
-    if(this.sources[s].menuOpen) {
-      [f64] menuHeight{50.0f64}
-      if(this.rowVisible(y, menuHeight, clipTop, clipBottom)) {
-        p.rect(x + 10.0f64, y, width - 20.0f64, menuHeight - 6.0f64, 0x15171cffu64)
-        p.frame(x + 10.0f64, y, width - 20.0f64, menuHeight - 6.0f64, 0x2a2d33ffu64)
-        this.navRowBack(x + 11.0f64, y + 2.0f64, width - 22.0f64, 20.0f64, String{}, false, 0)
-        p.text(x + 22.0f64, y + 16.0f64, 12.5f64, 400, this.accent(), stringFrom("✓"))
-        p.text(x + 40.0f64, y + 16.0f64, 12.5f64, 400, text_bright(), p.fit(this.sources[s].server, 12.5f64, 400, 300.0f64))
-        p.textRight(x + width - 20.0f64, y + 16.0f64, 11.5f64, 400, text_dim(), this.sources[s].serverMeta)
-        this.navRowBack(x + 11.0f64, y + 22.0f64, width - 22.0f64, 20.0f64, String{}, false, 0)
-        p.text(x + 40.0f64, y + 36.0f64, 12.5f64, 400, text_normal(), stringFrom("Settings…"))
-        this.addHit(x + 11.0f64, y + 22.0f64, width - 22.0f64, 20.0f64, HitKind.serverRow, s, 1)
-      }
-      y = y + menuHeight
-    }
-    if(this.sources[s].status == SourceStatus.offline) {
-      [mut] message{this.sources[s].problem}
-      if(message.count() == 0) {
-        message = stringFrom("Can’t reach ") + own(this.sources[s].server) + stringFrom(".")
-      }
-      if(this.rowVisible(y, 30.0f64, clipTop, clipBottom)) {
-        p.rect(x + 10.0f64, y + 2.0f64, width - 20.0f64, 26.0f64, 0x1a1c21ffu64)
-        p.frame(x + 10.0f64, y + 2.0f64, width - 20.0f64, 26.0f64, popup_edge())
-        p.text(x + 20.0f64, y + 19.0f64, 12.0f64, 400, text_bright(), p.fit(message, 12.0f64, 400, width - 110.0f64))
-        p.button(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, false)
-        p.label(x + width - 63.0f64, y + 18.5f64, text_bright(), stringFrom("RETRY"))
-        this.addHit(x + width - 74.0f64, y + 5.0f64, 56.0f64, 20.0f64, HitKind.retry, s, 0)
-      }
-      y = y + 34.0f64
-    }
-    y = this.drawNavPlaylists(s, x, y, width, clipTop, clipBottom)
-    y = this.drawNavAlbums(s, x, y, width, clipTop, clipBottom)
-    y = this.drawNavArtists(s, x, y, width, clipTop, clipBottom)
-    return(y)
+    return(sources_draw_section(this, s, x, top, width, clipTop, clipBottom))
   }
 
   [mut effects(heap_alloc)]
   drawNavPlaylists([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
-    [Painter] p{this.paint}
-    [SourceKind] source{source_of_code(s)}
-    [mut] y{top}
-    [mut] count{0}
-    for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
-      if(this.playlists[i].source == source) {
-        count = count + 1
-      }
-    }
-    [bool] open{this.sources[s].playlistsOpen}
-    if(this.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
-      this.navRowBack(x, y, width, nav_row_height(), String{}, false, 0)
-      p.disclosure(x + 22.0f64, y + 7.0f64, open, text_dim())
-      p.rect(x + 39.5f64, y + 8.0f64, 10.0f64, 1.3f64, text_normal())
-      p.rect(x + 39.5f64, y + 11.5f64, 10.0f64, 1.3f64, text_normal())
-      p.rect(x + 39.5f64, y + 15.0f64, 6.0f64, 1.3f64, text_normal())
-      p.text(x + 58.0f64, y + 16.5f64, 12.5f64, 400, text_normal(), stringFrom("Playlists"))
-      p.textRight(x + width - 10.0f64, y + 16.5f64, 12.5f64, 400, text_dim(), stringFromI32(count))
-      this.addHit(x, y, width, nav_row_height(), HitKind.navPlaylistsToggle, s, 0)
-    }
-    y = y + nav_row_height()
-    if(!open) {
-      return(y)
-    }
-    for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
-      if(this.playlists[i].source == source) {
-        [String] key{stringFrom("np:") + own(this.playlists[i].id)}
-        if(this.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
-          [bool] shownHere{this.playlists[i].id.view().equals(this.shown.view())}
-          this.navRowBack(x, y, width, nav_row_height(), key, false, 0)
-          [mut] ink{text_normal()}
-          if(shownHere) {
-            ink = text_bright()
-          }
-          // A note: a stem and two heads.
-          p.rect(x + 63.0f64, y + 7.0f64, 1.2f64, 9.0f64, ink)
-          p.rect(x + 69.0f64, y + 6.0f64, 1.2f64, 8.0f64, ink)
-          p.canvas.line(x + 63.5f64, y + 7.0f64, x + 69.5f64, y + 6.0f64, 1.2f64, ink)
-          p.canvas.fillCircle(x + 61.5f64, y + 16.0f64, 1.8f64, ink)
-          p.canvas.fillCircle(x + 67.5f64, y + 14.5f64, 1.8f64, ink)
-          [vector<i32>] tracks{this.flatTracks(this.playlists[i].id.view())}
-          [String] countText{stringFromI32(tracks.count())}
-          [f64] countWidth{p.width(12.5f64, 400, countText)}
-          p.text(x + 78.0f64, y + 16.5f64, 12.5f64, 400, ink, p.fit(this.playlists[i].name, 12.5f64, 400, width - 100.0f64 - countWidth))
-          p.textRight(x + width - 10.0f64, y + 16.5f64, 12.5f64, 400, text_dim(), countText)
-          this.addKeyHit(x, y, width, nav_row_height(), HitKind.navPlaylist, i, key)
-        }
-        y = y + nav_row_height()
-      }
-    }
-    return(y)
+    return(sources_draw_nav_playlists(this, s, x, top, width, clipTop, clipBottom))
   }
 
-  // The A-Z letters at the right of the Albums or Artists row: a range of them filters the list.
   [mut effects(heap_alloc)]
   drawLetters([i32] s, [bool] artists, [f64] right, [f64] y, [vector<bool>] have) {
-    [Painter] p{this.paint}
-    [mut] from{this.sources[s].albumFrom}
-    [mut] to{this.sources[s].albumTo}
-    if(artists) {
-      from = this.sources[s].artistFrom
-      to = this.sources[s].artistTo
-    }
-    [u64] accent{this.accent()}
-    [f64] left{right - 27.0f64 * 12.0f64 + 1.0f64}
-    for([i32 mut] i{0}; i < 27; ++i) {
-      [f64] lx{left + convert<f64>(i) * 12.0f64}
-      [bool] inRange{from >= 0 && i >= from && i <= to}
-      [bool] end{from >= 0 && (i == from || i == to)}
-      [u64 mut] ink{0x4a4d57ffu64}
-      if(have[i]) {
-        ink = text_normal()
-      }
-      if(inRange) {
-        p.round(lx, y + 4.0f64, 11.0f64, 16.0f64, 2.0f64, with_alpha(accent, 0.2f64))
-        ink = accent
-      }
-      if(end) {
-        p.round(lx, y + 4.0f64, 11.0f64, 16.0f64, 2.0f64, accent)
-        ink = well_black()
-      }
-      [mut] letter{stringFrom("#")}
-      if(i > 0) {
-        letter = String{}
-        letter.pushByte(convert<u8>(64 + i))
-      }
-      p.textCentered(lx + 5.5f64, y + 15.5f64, 9.5f64, 600, ink, letter)
-      [mut] which{0}
-      if(artists) {
-        which = 1
-      }
-      this.addHit(lx, y + 4.0f64, 11.0f64, 16.0f64, HitKind.navLetter, s, which * 100 + i)
-    }
+    sources_draw_letters(this, s, artists, right, y, have)
   }
 
   [bool effects(heap_alloc)]
   letterIn([i32] from, [i32] to, [StringView] name) {
-    if(from < 0) {
-      return(true)
-    }
-    [i32] index{letter_index(name)}
-    return(index >= from && index <= to)
+    return(sources_letter_in(this, from, to, name))
   }
 
   [mut effects(heap_alloc)]
   drawNavAlbums([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
-    [Painter] p{this.paint}
-    [SourceKind] source{source_of_code(s)}
-    [mut] y{top}
-    [vector<bool> mut] have{vector<bool>()}
-    for([i32 mut] i{0}; i < 27; ++i) {
-      have.push(false)
-    }
-    [mut] count{0}
-    for([i32 mut] n{0}; n < this.library.sortedAlbums.count(); ++n) {
-      [i32] a{this.library.sortedAlbums[n]}
-      if(this.library.albums[a].source == source) {
-        count = count + 1
-        have[letter_index(this.library.albums[a].title.view())] = true
-      }
-    }
-    [bool] open{this.sources[s].albumsOpen}
-    if(this.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
-      this.navRowBack(x, y, width, nav_row_height(), String{}, false, 0)
-      p.disclosure(x + 22.0f64, y + 7.0f64, open, text_dim())
-      p.canvas.strokeCircle(x + 46.5f64, y + 12.0f64, 5.2f64, 1.2f64, text_normal())
-      p.canvas.fillCircle(x + 46.5f64, y + 12.0f64, 1.4f64, text_normal())
-      p.text(x + 58.0f64, y + 16.5f64, 12.5f64, 400, text_normal(), stringFrom("Albums"))
-      p.text(x + 58.0f64 + p.width(12.5f64, 400, stringFrom("Albums")) + 8.0f64, y + 16.5f64, 12.5f64, 400, text_dim(),
-             stringFromI32(count))
-      this.addHit(x, y, 200.0f64, nav_row_height(), HitKind.navAlbumsToggle, s, 0)
-      this.drawLetters(s, false, x + width - 6.0f64, y, have)
-    }
-    y = y + nav_row_height()
-    if(!open) {
-      return(y)
-    }
-    for([i32 mut] n{0}; n < this.library.sortedAlbums.count(); ++n) {
-      [i32] a{this.library.sortedAlbums[n]}
-      if(this.library.albums[a].source == source &&
-         this.letterIn(this.sources[s].albumFrom, this.sources[s].albumTo, this.library.albums[a].title.view())) {
-        y = this.drawNavAlbum(a, x, y, width, 40.0f64, clipTop, clipBottom)
-      }
-    }
-    return(y)
+    return(sources_draw_nav_albums(this, s, x, top, width, clipTop, clipBottom))
   }
 
-  // An album row of the panel, indented by `indent`, and its tracks when it is open.
   [mut effects(heap_alloc)]
   drawNavAlbum([i32] a, [f64] x, [f64] top, [f64] width, [f64] indent, [f64] clipTop, [f64] clipBottom) {
-    [Painter] p{this.paint}
-    [mut] y{top}
-    [String] key{stringFrom("na:") + own(this.library.albums[a].key)}
-    [bool] open{this.isOpen(key)}
-    if(this.rowVisible(y, nav_item_height(), clipTop, clipBottom)) {
-      this.navRowBack(x, y, width, nav_item_height(), key, false, 0)
-      p.disclosure(x + indent, y + 6.0f64, open, text_dim())
-      this.addKeyHit(x, y, indent + 18.0f64, nav_item_height(), HitKind.navAlbumToggle, a, key)
-      this.drawCover(a, x + indent + 18.0f64, y + 4.0f64, 14.0f64)
-      [mut] meta{String{}}
-      if(this.library.albums[a].year > 0) {
-        meta = stringFromI32(this.library.albums[a].year)
-      }
-      [f64] metaWidth{p.width(11.5f64, 400, meta)}
-      [mut] ink{text_normal()}
-      if(key.view().equals(this.navSelection.view())) {
-        ink = text_bright()
-      }
-      [String] name{own(this.library.albums[a].title) + stringFrom(" · ") + own(this.library.albums[a].artist)}
-      p.text(x + indent + 40.0f64, y + 15.0f64, 12.0f64, 400, ink, p.fit(name, 12.0f64, 400, width - indent - 60.0f64 - metaWidth))
-      p.textRight(x + width - 10.0f64, y + 15.0f64, 11.5f64, 400, text_dim(), meta)
-      this.addKeyHit(x + indent + 18.0f64, y, width - indent - 18.0f64, nav_item_height(), HitKind.navAlbum, a, key)
-    }
-    y = y + nav_item_height()
-    if(!open) {
-      return(y)
-    }
-    for([i32 mut] k{0}; k < this.library.albums[a].count; ++k) {
-      [i32] t{this.library.trackOf(a, k)}
-      [String] trackKey{stringFrom("nt:") + own(this.library.tracks[t].key)}
-      if(this.rowVisible(y, nav_track_height(), clipTop, clipBottom)) {
-        [bool] playing{t == this.current}
-        [u64] accent{this.library.albums[a].accent}
-        this.navRowBack(x, y, width, nav_track_height(), trackKey, playing, accent)
-        [mut] ink{text_normal()}
-        if(trackKey.view().equals(this.navSelection.view())) {
-          ink = text_bright()
-        }
-        if(playing) {
-          ink = accent
-        }
-        [mut] number{two_digits(k + 1)}
-        number.append(".")
-        p.text(x + indent + 36.0f64, y + 14.0f64, 11.0f64, 400, text_dim(), number)
-        [String] duration{clock_text(this.library.tracks[t].duration)}
-        [f64] durationWidth{p.width(11.5f64, 400, duration)}
-        p.text(x + indent + 64.0f64, y + 14.0f64, 12.0f64, 400, ink,
-               p.fit(this.library.tracks[t].title, 12.0f64, 400, width - indent - 84.0f64 - durationWidth))
-        [mut] durationInk{text_dim()}
-        if(playing) {
-          durationInk = accent
-        }
-        p.textRight(x + width - 10.0f64, y + 14.0f64, 11.5f64, 400, durationInk, duration)
-        this.addKeyHit(x, y, width, nav_track_height(), HitKind.navTrack, t, trackKey)
-      }
-      y = y + nav_track_height()
-    }
-    return(y)
+    return(sources_draw_nav_album(this, a, x, top, width, indent, clipTop, clipBottom))
   }
 
   [mut effects(heap_alloc)]
   drawNavArtists([i32] s, [f64] x, [f64] top, [f64] width, [f64] clipTop, [f64] clipBottom) {
-    [Painter] p{this.paint}
-    [SourceKind] source{source_of_code(s)}
-    [mut] y{top}
-    [vector<bool> mut] have{vector<bool>()}
-    for([i32 mut] i{0}; i < 27; ++i) {
-      have.push(false)
-    }
-    [mut] count{0}
-    for([i32 mut] n{0}; n < this.library.artists.count(); ++n) {
-      if(source_of_code(this.library.artistSources[n]) == source) {
-        count = count + 1
-        have[letter_index(this.library.artists[n].view())] = true
-      }
-    }
-    [bool] open{this.sources[s].artistsOpen}
-    if(this.rowVisible(y, nav_row_height(), clipTop, clipBottom)) {
-      this.navRowBack(x, y, width, nav_row_height(), String{}, false, 0)
-      p.disclosure(x + 22.0f64, y + 7.0f64, open, text_dim())
-      p.canvas.strokeCircle(x + 46.5f64, y + 9.5f64, 2.4f64, 1.2f64, text_normal())
-      p.canvas.strokeCircle(x + 46.5f64, y + 19.5f64, 4.6f64, 1.2f64, text_normal())
-      p.rect(x + 41.0f64, y + 17.5f64, 11.0f64, 6.0f64, well_black())
-      p.text(x + 58.0f64, y + 16.5f64, 12.5f64, 400, text_normal(), stringFrom("Artists"))
-      p.text(x + 58.0f64 + p.width(12.5f64, 400, stringFrom("Artists")) + 8.0f64, y + 16.5f64, 12.5f64, 400, text_dim(),
-             stringFromI32(count))
-      this.addHit(x, y, 200.0f64, nav_row_height(), HitKind.navArtistsToggle, s, 0)
-      this.drawLetters(s, true, x + width - 6.0f64, y, have)
-    }
-    y = y + nav_row_height()
-    if(!open) {
-      return(y)
-    }
-    for([i32 mut] n{0}; n < this.library.artists.count(); ++n) {
-      if(source_of_code(this.library.artistSources[n]) == source &&
-         this.letterIn(this.sources[s].artistFrom, this.sources[s].artistTo, this.library.artists[n].view())) {
-        [String] key{stringFrom("nr:") + stringFromI32(s) + stringFrom(":") + own(this.library.artists[n])}
-        [bool] artistOpen{this.isOpen(key)}
-        // The artist's albums.
-        [mut] albums{0}
-        [mut] firstAlbum{-1}
-        for([i32 mut] a{0}; a < this.library.albums.count(); ++a) {
-          if(this.library.albums[a].source == source &&
-             this.library.albums[a].artist.view().equalsIgnoreAsciiCase(this.library.artists[n].view())) {
-            albums = albums + 1
-            if(firstAlbum < 0) {
-              firstAlbum = a
-            }
-          }
-        }
-        if(this.rowVisible(y, nav_item_height(), clipTop, clipBottom)) {
-          this.navRowBack(x, y, width, nav_item_height(), key, false, 0)
-          p.disclosure(x + 40.0f64, y + 6.0f64, artistOpen, text_dim())
-          this.addKeyHit(x, y, 58.0f64, nav_item_height(), HitKind.navArtistToggle, n, key)
-          p.canvas.pushClip(x + 58.0f64, y + 4.0f64, 14.0f64, 14.0f64, 7.0f64)
-          this.drawCover(firstAlbum, x + 58.0f64, y + 4.0f64, 14.0f64)
-          p.canvas.pop()
-          [mut] ink{text_normal()}
-          if(key.view().equals(this.navSelection.view())) {
-            ink = text_bright()
-          }
-          [mut] meta{stringFromI32(albums)}
-          if(albums == 1) {
-            meta.append(" album")
-          } else {
-            meta.append(" albums")
-          }
-          p.text(x + 80.0f64, y + 15.0f64, 12.0f64, 400, ink, p.fit(this.library.artists[n], 12.0f64, 400, width - 170.0f64))
-          p.textRight(x + width - 10.0f64, y + 15.0f64, 11.5f64, 400, text_dim(), meta)
-          this.addKeyHit(x + 58.0f64, y, width - 58.0f64, nav_item_height(), HitKind.navArtist, n, key)
-        }
-        y = y + nav_item_height()
-        if(artistOpen) {
-          for([i32 mut] a{0}; a < this.library.albums.count(); ++a) {
-            if(this.library.albums[a].source == source &&
-               this.library.albums[a].artist.view().equalsIgnoreAsciiCase(this.library.artists[n].view())) {
-              y = this.drawNavAlbum(a, x, y, width, 58.0f64, clipTop, clipBottom)
-            }
-          }
-        }
-      }
-    }
-    return(y)
+    return(sources_draw_nav_artists(this, s, x, top, width, clipTop, clipBottom))
   }
 
   // --- Drawing: overlays --------------------------------------------------------------------------------------
 
   [mut effects(heap_alloc)]
   drawPickerAndMenu() {
-    if(this.menuOpen) {
-      this.drawMenu()
-    }
-    if(this.pickerOpen) {
-      this.drawPicker()
-    }
+    overlays_draw_picker_and_menu(this)
   }
 
   // The playlist menu under the ••• button.
   [mut effects(heap_alloc)]
   drawMenu() {
-    [Painter] p{this.paint}
-    this.addHit(0.0f64, 0.0f64, this.width, this.height, HitKind.menuOutside, 0, 0)
-    [f64] x{538.0f64 - 210.0f64}
-    [f64] y{366.0f64}
-    [bool] has{this.shownIndex() >= 0}
-    [f64] height{10.0f64 + 4.0f64 * 24.0f64 + 11.0f64}
-    p.canvas.shadow(x, y, 210.0f64, height, 0.0f64, 28.0f64, 10.0f64, 0x0000008cu64)
-    p.rect(x, y, 210.0f64, height, popup_black())
-    p.frame(x, y, 210.0f64, height, popup_edge())
-    [mut] itemY{y + 5.0f64}
-    for([i32 mut] i{0}; i < 4; ++i) {
-      if(i == 3) {
-        p.rect(x + 1.0f64, itemY + 5.0f64, 208.0f64, 1.0f64, 0x2e3138ffu64)
-        itemY = itemY + 11.0f64
-      }
-      [mut] label{stringFrom("New Playlist")}
-      [mut] hint{stringFrom("⌘N")}
-      if(i == 1) {
-        label = stringFrom("Rename…")
-        hint = String{}
-      }
-      if(i == 2) {
-        label = stringFrom("Duplicate")
-        hint = String{}
-      }
-      if(i == 3) {
-        label = stringFrom("Delete Playlist")
-        hint = String{}
-      }
-      [bool] enabled{i == 0 || has}
-      [mut] ink{text_bright()}
-      if(i == 3) {
-        ink = 0xff6b6bffu64
-      }
-      if(!enabled) {
-        ink = 0x5a5e6affu64
-      }
-      if(enabled && this.hovered(x + 1.0f64, itemY, 208.0f64, 24.0f64)) {
-        p.rect(x + 1.0f64, itemY, 208.0f64, 24.0f64, 0xffffff0bu64)
-      }
-      p.text(x + 28.0f64, itemY + 16.5f64, 12.5f64, 400, ink, label)
-      p.textRight(x + 198.0f64, itemY + 16.5f64, 11.5f64, 400, text_dim(), hint)
-      if(enabled) {
-        this.addHit(x + 1.0f64, itemY, 208.0f64, 24.0f64, HitKind.menuItem, i, 0)
-      }
-      itemY = itemY + 24.0f64
-    }
+    overlays_draw_menu(this)
   }
 
-  // The playlist picker: dropped from the PLAYLIST button, a grid of cards grouped by source.
   [mut effects(heap_alloc)]
   drawPicker() {
-    [Painter] p{this.paint}
-    this.addHit(0.0f64, 0.0f64, this.width, this.height, HitKind.pickerOutside, 0, 0)
-    [f64] width{452.0f64}
-    [f64] x{this.width / 2.0f64 - width / 2.0f64}
-    [f64] y{322.0f64}
-    [f64] cardWidth{(width - 24.0f64 - 30.0f64) / 4.0f64}
-    [f64] cardHeight{cardWidth - 12.0f64 + 6.0f64 + 8.0f64 + 4.0f64 + 15.0f64 + 13.0f64}
-    // Height: each group a title and rows of four cards.
-    [f64 mut] height{10.0f64}
-    [mut] groups{0}
-    for([i32 mut] s{1}; s <= source_count(); ++s) {
-      [i32] count{this.pickerCount(remainder(s, source_count()))}
-      if(count > 0) {
-        if(groups > 0) {
-          height = height + 8.0f64
-        }
-        height = height + 22.0f64 + convert<f64>((count + 3) / 4) * (cardHeight + 10.0f64) - 10.0f64
-        groups = groups + 1
-      }
-    }
-    height = least(380.0f64, height + 12.0f64)
-    if(groups == 0) {
-      height = 60.0f64
-    }
-    p.canvas.shadow(x, y, width, height, 6.0f64, 36.0f64, 16.0f64, 0x000000a6u64)
-    p.round(x, y, width, height, 6.0f64, popup_edge())
-    p.round(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, 5.0f64, popup_black())
-    p.canvas.pushTransform(this.width / 2.0f64, y, 0.785398f64)
-    p.rect(-5.0f64, -5.0f64, 10.0f64, 10.0f64, popup_edge())
-    p.rect(-4.0f64, -4.0f64, 9.0f64, 9.0f64, popup_black())
-    p.canvas.pop()
-    this.addHit(x, y, width, height, HitKind.none, 0, 0)
-    if(groups == 0) {
-      p.textCentered(this.width / 2.0f64, y + 34.0f64, 12.5f64, 400, text_dim(), stringFrom("No playlists yet."))
-      return()
-    }
-    p.canvas.pushClip(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, 5.0f64)
-    [mut] top{y + 10.0f64}
-    [mut] shownGroups{0}
-    // Server playlists first (one group per source), then this Mac's.
-    for([i32 mut] g{1}; g <= source_count(); ++g) {
-      [i32] s{remainder(g, source_count())}
-      [i32] count{this.pickerCount(s)}
-      if(count > 0) {
-        if(shownGroups > 0) {
-          top = top + 8.0f64
-        }
-        shownGroups = shownGroups + 1
-        [SourceKind] source{source_of_code(s)}
-        [u64] accent{this.accent()}
-        if(s == 0) {
-          p.dot(x + 15.0f64, top + 6.0f64, popup_black(), text_normal())
-        } else {
-          p.dot(x + 15.0f64, top + 6.0f64, accent, accent)
-        }
-        [mut] title{source_name(source).view().toAsciiUpper()}
-        [mut] meta{stringFrom("On this Mac · ") + stringFromI32(count)}
-        if(s != 0) {
-          meta = own(this.sources[s].server) + stringFrom(" · ") + stringFromI32(count)
-        }
-        [f64] titleWidth{p.label(x + 25.0f64, top + 10.0f64, text_normal(), title)}
-        p.text(x + 25.0f64 + titleWidth + 7.0f64, top + 10.0f64, 11.0f64, 400, text_dim(), meta)
-        top = top + 22.0f64
-        [mut] column{0}
-        for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
-          if(this.playlists[i].source == source) {
-            [f64] cx{x + 12.0f64 + convert<f64>(column) * (cardWidth + 10.0f64)}
-            this.drawPickerCard(i, cx, top, cardWidth, cardHeight)
-            column = column + 1
-            if(column == 4) {
-              column = 0
-              top = top + cardHeight + 10.0f64
-            }
-          }
-        }
-        if(column > 0) {
-          top = top + cardHeight + 10.0f64
-        }
-        top = top - 10.0f64
-      }
-    }
-    p.canvas.pop()
+    overlays_draw_picker(this)
   }
 
   [i32 effects(none)]
   pickerCount([i32] s) {
-    [SourceKind] source{source_of_code(s)}
-    [mut] count{0}
-    for([i32 mut] i{0}; i < this.playlists.count(); ++i) {
-      if(this.playlists[i].source == source) {
-        count = count + 1
-      }
-    }
-    return(count)
+    return(overlays_picker_count(this, s))
   }
 
   [mut effects(heap_alloc)]
   drawPickerCard([i32] i, [f64] x, [f64] y, [f64] width, [f64] height) {
-    [Painter] p{this.paint}
-    [bool] shownHere{this.playlists[i].id.view().equals(this.shown.view())}
-    [bool] playing{this.playlists[i].id.view().equals(this.pq.playingList.view())}
-    [u64 mut] back{0x15171cffu64}
-    [u64 mut] edge{0x2a2d33ffu64}
-    if(shownHere) {
-      back = 0x23262dffu64
-      edge = text_dim()
-    }
-    if(this.hovered(x, y, width, height)) {
-      edge = 0x6a6e7affu64
-    }
-    p.rect(x, y, width, height, back)
-    p.frame(x, y, width, height, edge)
-    [f64] art{width - 12.0f64}
-    [vector<i32>] tracks{this.flatTracks(this.playlists[i].id.view())}
-    if(tracks.count() > 0) {
-      this.drawCover(this.library.tracks[tracks[0]].albumIndex, x + 6.0f64, y + 6.0f64, art)
-    } else {
-      p.rect(x + 6.0f64, y + 6.0f64, art, art, 0x1d1f24ffu64)
-      p.frame(x + 6.0f64, y + 6.0f64, art, art, 0x2a2d33ffu64)
-    }
-    if(playing) {
-      [String] badge{stringFrom("PLAYING")}
-      [f64] badgeWidth{p.spacedWidth(9.5f64, 600, badge, 0.57f64) + 12.0f64}
-      p.rect(x + 11.0f64, y + 6.0f64 + art - 20.0f64, badgeWidth, 15.0f64, 0x050806d1u64)
-      p.spaced(x + 17.0f64, y + 6.0f64 + art - 9.0f64, 9.5f64, 600, this.accent(), badge, 0.57f64)
-    }
-    p.text(x + 6.0f64, y + art + 25.0f64, 12.5f64, 600, text_bright(), p.fit(this.playlists[i].name, 12.5f64, 600, width - 12.0f64))
-    [String] meta{stringFromI32(tracks.count()) + stringFrom(" tracks · ") + clock_text(this.tracksDuration(tracks))}
-    p.text(x + 6.0f64, y + art + 39.0f64, 11.0f64, 400, text_dim(), p.fit(meta, 11.0f64, 400, width - 12.0f64))
-    this.addHit(x, y, width, height, HitKind.pickerTile, i, 0)
+    overlays_draw_picker_card(this, i, x, y, width, height)
   }
 
-  // What is being dragged, following the pointer.
   [effects(heap_alloc)]
   drawDragGhost() {
-    if(!this.dragging) {
-      return()
-    }
-    [Painter] p{this.paint}
-    [f64] textWidth{least(260.0f64, p.width(12.0f64, 600, this.dragLabel))}
-    p.canvas.shadow(this.pointerX + 12.0f64, this.pointerY + 8.0f64, textWidth + 20.0f64, 24.0f64, 0.0f64, 12.0f64, 4.0f64, 0x00000099u64)
-    p.rect(this.pointerX + 12.0f64, this.pointerY + 8.0f64, textWidth + 20.0f64, 24.0f64, popup_black())
-    p.frame(this.pointerX + 12.0f64, this.pointerY + 8.0f64, textWidth + 20.0f64, 24.0f64, popup_edge())
-    p.text(this.pointerX + 22.0f64, this.pointerY + 24.0f64, 12.0f64, 600, text_bright(), p.fit(this.dragLabel, 12.0f64, 600, 260.0f64))
+    overlays_draw_drag_ghost(this)
   }
 
   [String effects(heap_alloc)]
   dropLabel() {
-    [i32] at{this.shownIndex()}
-    if(at < 0) {
-      return(stringFrom("Pick a playlist first"))
-    }
-    [String] quoted{stringFrom("“") + own(this.playlists[at].name) + stringFrom("”")}
-    if(this.dragKind == DragKind.playlist) {
-      return(stringFrom("Add the tracks of ") + own(this.dragLabel) + stringFrom(" to ") + quoted)
-    }
-    return(stringFrom("Add ") + own(this.dragLabel) + stringFrom(" to ") + quoted)
+    return(overlays_drop_label(this))
   }
 
   // --- Input -------------------------------------------------------------------------------------------------
-
   [mut effects(heap_alloc)]
   mouseDown([f64] x, [f64] y, [i32] clicks, [i32] modifiers) {
-    this.pointerX = x
-    this.pointerY = y
-    [i32] at{this.hitAt(x, y)}
-    if(at < 0) {
-      return()
-    }
-    [Hit] hit{this.hits[at]}
-    this.pressed = hit.kind
-    this.pressedIndex = hit.index
-    this.dragFromX = x
-    this.dragFromY = y
-    if(this.focus != InputFocus.none && hit.kind != HitKind.filterField && hit.kind != HitKind.renameField) {
-      if(this.focus == InputFocus.rename) {
-        this.commitRename()
-      }
-      this.focus = InputFocus.none
-    }
-    if(hit.kind == HitKind.seek && this.current >= 0) {
-      this.seeking = true
-      this.seekTo(this.seekFraction(x) * this.trackDuration())
-    }
-    if(hit.kind == HitKind.volume) {
-      this.volumeDrag = true
-      this.setVolumeAt(x)
-    }
-    if(hit.kind == HitKind.divider) {
-      if(clicks >= 2) {
-        this.sourcesCollapsed = true
-        this.pressed = HitKind.none
-      } else {
-        this.dividerDrag = true
-        this.dragStartY = y
-        this.dragStartHeight = this.navHeight
-      }
-    }
-    if(hit.kind == HitKind.art) {
-      this.follow = true
-      if(this.pq.playingList.count() > 0) {
-        this.shown = this.pq.playingList
-      }
-    }
-    if(hit.kind == HitKind.vizPrevious) {
-      this.vizMode = remainder(this.vizMode + 4, 5)
-    }
-    if(hit.kind == HitKind.vizNext) {
-      this.vizMode = remainder(this.vizMode + 1, 5)
-    }
-    if(hit.kind == HitKind.pickerButton) {
-      this.pickerOpen = !this.pickerOpen
-      this.menuOpen = false
-    }
-    if(hit.kind == HitKind.pickerOutside) {
-      this.pickerOpen = false
-    }
-    if(hit.kind == HitKind.pickerTile) {
-      this.showPlaylist(hit.index)
-      this.pickerOpen = false
-    }
-    if(hit.kind == HitKind.menuButton) {
-      this.menuOpen = !this.menuOpen
-      this.pickerOpen = false
-    }
-    if(hit.kind == HitKind.menuOutside) {
-      this.menuOpen = false
-    }
-    if(hit.kind == HitKind.menuItem) {
-      this.menuOpen = false
-      this.runMenu(hit.index)
-    }
-    if(hit.kind == HitKind.filterField) {
-      this.focus = InputFocus.filter
-      // The clear button at the right end of the field.
-      if(this.filter.count() > 0 && x > 12.0f64 + 486.0f64 - 26.0f64) {
-        this.filter = String{}
-      }
-    }
-    if(hit.kind == HitKind.listAlbumToggle) {
-      this.toggleOpen(hit.key)
-    }
-    if(hit.kind == HitKind.listRow && hit.index < this.rows.count()) {
-      this.listSelection = this.rowKey(hit.index)
-      if(clicks >= 2) {
-        this.playAt(this.shown, this.rows[hit.index].flat)
-      }
-    }
-    if(hit.kind == HitKind.hideSources) {
-      this.sourcesCollapsed = true
-    }
-    if(hit.kind == HitKind.showSources) {
-      this.sourcesCollapsed = false
-      this.clampNavHeight()
-    }
-    if(hit.kind == HitKind.sourceHeader) {
-      this.sources[hit.index].menuOpen = !this.sources[hit.index].menuOpen
-    }
-    if(hit.kind == HitKind.serverRow) {
-      this.sources[hit.index].menuOpen = false
-      this.settings.requested = true
-    }
-    if(hit.kind == HitKind.retry) {
-      this.connectSource(hit.index)
-    }
-    if(hit.kind == HitKind.navPlaylistsToggle) {
-      this.sources[hit.index].playlistsOpen = !this.sources[hit.index].playlistsOpen
-    }
-    if(hit.kind == HitKind.navAlbumsToggle) {
-      this.sources[hit.index].albumsOpen = !this.sources[hit.index].albumsOpen
-    }
-    if(hit.kind == HitKind.navArtistsToggle) {
-      this.sources[hit.index].artistsOpen = !this.sources[hit.index].artistsOpen
-    }
-    if(hit.kind == HitKind.navLetter) {
-      this.pickLetter(hit.index, hit.extra / 100 == 1, remainder(hit.extra, 100))
-    }
-    if(hit.kind == HitKind.navAlbumToggle || hit.kind == HitKind.navArtistToggle) {
-      this.toggleOpen(hit.key)
-    }
-    if(hit.kind == HitKind.navPlaylist) {
-      this.navSelection = hit.key
-      this.showPlaylist(hit.index)
-    }
-    if(hit.kind == HitKind.navAlbum || hit.kind == HitKind.navArtist || hit.kind == HitKind.navTrack) {
-      this.navSelection = hit.key
-      if(clicks >= 2) {
-        this.addFromPanel(hit.kind, hit.index, true)
-        this.pressed = HitKind.none
-      }
-    }
+    input_mouse_down(this, x, y, clicks, modifiers)
   }
 
   [mut effects(heap_alloc)]
   pointerMoved([f64] x, [f64] y, [bool] pressedButton) {
-    this.pointerX = x
-    this.pointerY = y
-    if(!pressedButton) {
-      this.pressed = HitKind.none
-      this.seeking = false
-      this.volumeDrag = false
-      this.dividerDrag = false
-      this.dragging = false
-    }
-    if(this.seeking) {
-      this.seekTo(this.seekFraction(x) * this.trackDuration())
-    }
-    if(this.volumeDrag) {
-      this.setVolumeAt(x)
-    }
-    if(this.dividerDrag) {
-      this.navHeight = this.dragStartHeight - (y - this.dragStartY)
-      this.clampNavHeight()
-    }
-    // Pulling a row of the panel more than a few points starts a drag towards the playlist.
-    [bool] draggable{this.pressed == HitKind.navAlbum || this.pressed == HitKind.navArtist ||
-                     this.pressed == HitKind.navTrack || this.pressed == HitKind.navPlaylist}
-    if(draggable && !this.dragging && absolute(x - this.dragFromX) + absolute(y - this.dragFromY) > 5.0f64) {
-      this.startDrag()
-    }
-    if(this.overArt() && this.artShown < 1.0f64) {
-      this.ensureTimer()
-    }
-    if(!this.overArt() && this.artShown > 0.0f64) {
-      this.ensureTimer()
-    }
+    input_pointer_moved(this, x, y, pressedButton)
   }
 
   [bool effects(none)]
   overArt() {
-    return(inside(this.pointerX, this.pointerY, 12.0f64, 38.0f64, 160.0f64, 160.0f64))
+    return(input_over_art(this))
   }
 
   [mut effects(heap_alloc)]
   mouseUp([f64] x, [f64] y) {
-    this.pointerX = x
-    this.pointerY = y
-    [i32] at{this.hitAt(x, y)}
-    [mut] released{HitKind.none}
-    if(at >= 0) {
-      released = this.hits[at].kind
-    }
-    // Buttons act when they are released over themselves.
-    if(released == this.pressed) {
-      if(released == HitKind.previous) {
-        this.previousPressed()
-      }
-      if(released == HitKind.play) {
-        this.playPressed()
-      }
-      if(released == HitKind.pause) {
-        this.pausePressed()
-      }
-      if(released == HitKind.stop) {
-        this.stopPressed()
-      }
-      if(released == HitKind.next) {
-        this.nextPressed()
-      }
-      if(released == HitKind.rating && this.current >= 0) {
-        [mut] halves{this.ratingUnder(x)}
-        if(halves == this.ratingOf(this.current)) {
-          halves = 0
-        }
-        this.setRating(this.current, halves)
-      }
-      if(released == HitKind.shuffle) {
-        this.pq.toggleShuffle()
-        this.dirty = true
-      }
-      if(released == HitKind.repeatToggle) {
-        this.pq.toggleRepeat()
-        this.dirty = true
-      }
-      if(released == HitKind.playlistToggle) {
-        this.setPlaylistOpen(!this.libOpen)
-      }
-      if(released == HitKind.sourceToggle && at >= 0) {
-        // The footer lists a source in the panel or takes it off the list; its music stays where it is. Only a
-        // source that is off is switched on by it.
-        [i32] s{this.hits[at].index}
-        if(this.sources[s].on) {
-          this.sources[s].listed = !this.sources[s].listed
-          this.dirty = true
-        } else {
-          this.setSourceOn(s, true)
-        }
-      }
-    }
-    if(this.dragging && this.hovered(12.0f64, list_top(), 526.0f64, this.listBottom() - list_top())) {
-      this.dropDragged()
-    }
-    this.dragging = false
-    this.seeking = false
-    this.volumeDrag = false
-    if(this.dividerDrag) {
-      this.dividerDrag = false
-      this.dirty = true
-    }
-    this.pressed = HitKind.none
+    input_mouse_up(this, x, y)
   }
 
   [mut effects(heap_alloc)]
   scrolled([f64] x, [f64] y, [f64] distance) {
-    if(this.pickerOpen || this.menuOpen) {
-      return()
-    }
-    if(inside(x, y, 12.0f64, list_top(), 526.0f64, this.listBottom() - list_top())) {
-      this.listScroll = most(0.0f64, this.listScroll + distance)
-      this.wantListScroll = 0.0f64
-    }
-    if(!this.sourcesCollapsed && inside(x, y, 12.0f64, this.navTop(), 526.0f64, this.navHeight)) {
-      this.navScroll = most(0.0f64, this.navScroll + distance)
-      this.wantNavScroll = 0.0f64
-    }
+    input_scrolled(this, x, y, distance)
   }
 
   [mut effects(heap_alloc)]
   keyDown([i32] key, [i32] modifiers) {
-    [bool] command{(modifiers & 8) != 0}
-    if(command && (key == 110 || key == 78)) {
-      this.newPlaylist()
-      return()
-    }
-    if(command) {
-      return()
-    }
-    if(this.focus == InputFocus.filter) {
-      this.editText(key, false)
-      return()
-    }
-    if(this.focus == InputFocus.rename) {
-      this.editText(key, true)
-      return()
-    }
-    if(this.pickerOpen || this.menuOpen) {
-      if(key == key_escape()) {
-        this.pickerOpen = false
-        this.menuOpen = false
-      }
-      return()
-    }
-    if(key == 32) {
-      if(this.isPlaying()) {
-        this.pausePressed()
-      } else {
-        this.playPressed()
-      }
-    }
-    if(key == key_left() && this.current >= 0) {
-      this.seekTo(most(0.0f64, this.elapsed() - 5.0f64))
-    }
-    if(key == key_right() && this.current >= 0) {
-      this.seekTo(least(this.trackDuration(), this.elapsed() + 5.0f64))
-    }
-    if(key == key_up() || key == key_down()) {
-      this.moveSelection(key == key_down())
-    }
-    if(key == key_enter()) {
-      [i32] at{this.selectedFlat()}
-      if(at >= 0) {
-        this.playAt(this.shown, at)
-      }
-    }
-    if(key == key_backspace() || key == key_delete()) {
-      this.removeSelected()
-    }
-    if(key == 47 || key == 102) {
-      this.focus = InputFocus.filter
-    }
+    input_key_down(this, key, modifiers)
   }
 
-  // Typing in the filter field or the playlist name.
   [mut effects(heap_alloc)]
   editText([i32] key, [bool] renaming) {
-    [mut] text{this.filter}
-    if(renaming) {
-      text = this.renameText
-    }
-    if(key == key_escape()) {
-      if(renaming) {
-        this.focus = InputFocus.none
-      } else {
-        if(text.count() > 0) {
-          this.filter = String{}
-        } else {
-          this.focus = InputFocus.none
-        }
-      }
-      return()
-    }
-    if(key == key_enter() || key == -2) {
-      if(renaming) {
-        this.commitRename()
-      } else {
-        this.focus = InputFocus.none
-      }
-      return()
-    }
-    if(key == key_backspace()) {
-      [StringView] view{text.view()}
-      [mut] cut{view.count() - 1}
-      while(cut > 0 && !view.isBoundary(cut)) {
-        cut = cut - 1
-      }
-      if(cut >= 0) {
-        text = view.slice(0, cut).toOwned()
-      }
-    } else {
-      if(key >= 32) {
-        text.pushCodePoint(key)
-      } else {
-        return()
-      }
-    }
-    if(renaming) {
-      this.renameText = text
-    } else {
-      this.filter = text
-      this.listScroll = 0.0f64
-    }
+    input_edit_text(this, key, renaming)
   }
 
   [mut effects(heap_alloc)]
   moveSelection([bool] down) {
-    if(this.rows.count() == 0) {
-      return()
-    }
-    [mut] at{-1}
-    for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      if(this.rowKey(r).view().equals(this.listSelection.view())) {
-        at = r
-      }
-    }
-    if(down) {
-      at = least_i32(this.rows.count() - 1, at + 1)
-    } else {
-      at = most_i32(0, at - 1)
-    }
-    this.listSelection = this.rowKey(at)
-    // Keep it in view.
-    [f64 mut] top{0.0f64}
-    for([i32 mut] r{0}; r < at; ++r) {
-      top = top + this.rowHeight(r)
-    }
-    [f64] viewport{this.listBottom() - list_top() - list_header_height() - 10.0f64}
-    if(top < this.listScroll) {
-      this.listScroll = top
-    }
-    if(top + this.rowHeight(at) > this.listScroll + viewport) {
-      this.listScroll = top + this.rowHeight(at) - viewport
-    }
+    input_move_selection(this, down)
   }
 
-  // Delete removes the selected entry; a track inside an album entry removes the whole album.
   [mut effects(heap_alloc)]
   removeSelected() {
-    for([i32 mut] r{0}; r < this.rows.count(); ++r) {
-      if(this.rowKey(r).view().equals(this.listSelection.view())) {
-        [i32] at{this.shownIndex()}
-        if(at >= 0 && this.playlists[at].source == SourceKind.local) {
-          this.removeEntry(this.rows[r].entry)
-        } else {
-          this.showFlash(stringFrom("Playlists from a server are changed on the server"))
-        }
-        return()
-      }
-    }
+    input_remove_selected(this)
   }
 
   [mut effects(none)]
   setVolumeAt([f64] x) {
-    [f64] trackX{182.0f64 + 24.0f64}
-    [f64] trackWidth{356.0f64 - 24.0f64}
-    this.volume = clamp_unit((x - trackX - 10.0f64) / (trackWidth - 20.0f64))
-    this.audio.setVolume(this.volume)
-    this.dirty = true
+    input_set_volume_at(this, x)
   }
 
-  // Opens or shuts the playlist part; the window grows or shrinks with it.
   [mut effects(heap_alloc)]
   setPlaylistOpen([bool] open) {
-    if(open == this.libOpen) {
-      return()
-    }
-    this.libOpen = open
-    this.pickerOpen = false
-    this.menuOpen = false
-    if(!open) {
-      this.openHeight = this.height
-    }
-    this.applyDesign()
-    this.dirty = true
+    input_set_playlist_open(this, open)
   }
 
-  // The window is drawn 550 units wide and scales as a whole: dragging a corner or a side scales it, between three
-  // quarters and three times its size, and dragging the top or bottom edge makes the playlist part longer. Shut, it
-  // is as high as the player and only scales.
   [effects(none)]
   applyDesign() {
-    if(this.libOpen) {
-      this.paint.canvas.setDesign(550.0f64, this.openHeight, 560.0f64, 4000.0f64, 0.75f64, 3.0f64)
-    } else {
-      [f64] shut{convert<f64>(convert<i32>(player_bottom()) + 1)}
-      this.paint.canvas.setDesign(550.0f64, shut, shut, shut, 0.75f64, 3.0f64)
-    }
+    input_apply_design(this)
   }
 
   [mut effects(heap_alloc)]
   showPlaylist([i32] index) {
-    if(index < 0 || index >= this.playlists.count()) {
-      return()
-    }
-    this.shown = this.playlists[index].id
-    this.listScroll = 0.0f64
-    this.wantListScroll = 0.0f64
-    this.listSelection = String{}
-    this.filter = String{}
-    if(!this.playlists[index].loaded) {
-      this.loadServerPlaylist(index)
-    }
-    this.dirty = true
+    input_show_playlist(this, index)
   }
 
   [mut effects(heap_alloc)]
   runMenu([i32] choice) {
-    if(choice == 0) {
-      this.newPlaylist()
-    }
-    if(choice == 1) {
-      this.startRename()
-    }
-    if(choice == 2) {
-      this.duplicatePlaylist()
-    }
-    if(choice == 3) {
-      this.deletePlaylist()
-    }
+    input_run_menu(this, choice)
   }
 
-  // A click on letter `letter` of the A-Z filter: outside the range extends its nearest end, inside moves the nearest
-  // end there, and the only letter of a one-letter range clears it.
   [mut effects(none)]
   pickLetter([i32] s, [bool] artists, [i32] letter) {
-    [mut] from{this.sources[s].albumFrom}
-    [mut] to{this.sources[s].albumTo}
-    if(artists) {
-      from = this.sources[s].artistFrom
-      to = this.sources[s].artistTo
-    }
-    if(from < 0) {
-      from = letter
-      to = letter
-    } else {
-      if(from == letter && to == letter) {
-        from = -1
-        to = -1
-      } else {
-        if(letter < from) {
-          from = letter
-        } else {
-          if(letter > to) {
-            to = letter
-          } else {
-            if(letter - from <= to - letter) {
-              from = letter
-            } else {
-              to = letter
-            }
-          }
-        }
-      }
-    }
-    if(artists) {
-      this.sources[s].artistFrom = from
-      this.sources[s].artistTo = to
-      this.sources[s].artistsOpen = true
-    } else {
-      this.sources[s].albumFrom = from
-      this.sources[s].albumTo = to
-      this.sources[s].albumsOpen = true
-    }
+    input_pick_letter(this, s, artists, letter)
   }
 
   [mut effects(heap_alloc)]
   startDrag() {
-    this.dragging = true
-    [i32] index{this.pressedIndex}
-    if(this.pressed == HitKind.navTrack) {
-      this.dragKind = DragKind.track
-      this.dragLabel = stringFrom("“") + own(this.library.tracks[index].title) + stringFrom("”")
-    }
-    if(this.pressed == HitKind.navAlbum) {
-      this.dragKind = DragKind.album
-      this.dragLabel = stringFrom("“") + own(this.library.albums[index].title) + stringFrom("”")
-    }
-    if(this.pressed == HitKind.navArtist) {
-      this.dragKind = DragKind.artist
-      this.dragLabel = stringFrom("everything by ") + own(this.library.artists[index])
-    }
-    if(this.pressed == HitKind.navPlaylist) {
-      this.dragKind = DragKind.playlist
-      this.dragLabel = stringFrom("“") + own(this.playlists[index].name) + stringFrom("”")
-    }
-    this.dragSource = index
+    input_start_drag(this)
   }
 
   [mut effects(heap_alloc)]
   dropDragged() {
-    [HitKind mut] kind{HitKind.none}
-    if(this.dragKind == DragKind.track) {
-      kind = HitKind.navTrack
-    }
-    if(this.dragKind == DragKind.album) {
-      kind = HitKind.navAlbum
-    }
-    if(this.dragKind == DragKind.artist) {
-      kind = HitKind.navArtist
-    }
-    if(this.dragKind == DragKind.playlist) {
-      kind = HitKind.navPlaylist
-    }
-    this.addFromPanel(kind, this.dragSource, true)
+    input_drop_dragged(this)
   }
 
-  // Adds a track, an album, an artist's albums or a playlist's entries to the end of the shown playlist and plays the
-  // first of them. A playlist from a server is changed there (Plex keeps it), so only Lur's own take additions here.
   [mut effects(heap_alloc)]
   addFromPanel([HitKind] kind, [i32] index, [bool] play) {
-    [mut] at{this.shownIndex()}
-    if(at >= 0 && this.playlists[at].source != SourceKind.local) {
-      this.showFlash(stringFrom("Server playlists are read-only here; added to a new playlist instead"))
-      at = -1
-    }
-    if(at < 0) {
-      this.newPlaylistQuiet()
-      at = this.shownIndex()
-    }
-    [String] id{this.shown}
-    [i32] start{this.flatTracks(id.view()).count()}
-    [mut] what{String{}}
-    if(kind == HitKind.navTrack) {
-      this.addEntry(id, false, this.library.tracks[index].key)
-      what = stringFrom("“") + own(this.library.tracks[index].title) + stringFrom("”")
-    }
-    if(kind == HitKind.navAlbum) {
-      this.addEntry(id, true, this.library.albums[index].key)
-      what = stringFrom("“") + own(this.library.albums[index].title) + stringFrom("”")
-    }
-    if(kind == HitKind.navArtist) {
-      [mut] added{0}
-      for([i32 mut] a{0}; a < this.library.albums.count(); ++a) {
-        if(source_code(this.library.albums[a].source) == this.library.artistSources[index] &&
-           this.library.albums[a].artist.view().equalsIgnoreAsciiCase(this.library.artists[index].view())) {
-          this.addEntry(id, true, this.library.albums[a].key)
-          added = added + 1
-        }
-      }
-      what = stringFromI32(added) + stringFrom(" albums by ") + own(this.library.artists[index])
-    }
-    if(kind == HitKind.navPlaylist) {
-      [String] from{this.playlists[index].id}
-      [i32] count{this.entries.count()}
-      for([i32 mut] e{0}; e < count; ++e) {
-        if(this.entries[e].playlist.view().equals(from.view())) {
-          this.addEntry(id, this.entries[e].isAlbum, this.entries[e].ref)
-        }
-      }
-      what = stringFrom("the tracks of “") + own(this.playlists[index].name) + stringFrom("”")
-    }
-    this.showFlash(stringFrom("Added ") + what + stringFrom(" to “") + own(this.playlists[this.shownIndex()].name) +
-                   stringFrom("”"))
-    if(play) {
-      this.playAt(id, start)
-    } else {
-      this.refreshQueue()
-    }
+    input_add_from_panel(this, kind, index, play)
   }
 
   [mut effects(heap_alloc)]
   newPlaylistQuiet() {
-    [mut] playlist{Playlist{}}
-    playlist.id = this.newPlaylistId()
-    playlist.name = stringFrom("New Playlist")
-    [mut] number{2}
-    while(this.nameTaken(playlist.name.view())) {
-      playlist.name = stringFrom("New Playlist ") + stringFromI32(number)
-      number = number + 1
-    }
-    this.shown = playlist.id
-    this.playlists.push(playlist)
-    this.dirty = true
+    input_new_playlist_quiet(this)
   }
 
   // --- Sources ------------------------------------------------------------------------------------------------

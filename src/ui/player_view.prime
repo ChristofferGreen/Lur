@@ -1,0 +1,534 @@
+// Player view: titlebar, album art, visualisers, cover loading, now-playing info, facts, seek bar, transport, and
+// rating stars.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+[effects(heap_alloc)]
+player_draw_titlebar([Lur mut] app) {
+  [Painter] p{app.paint}
+  p.canvas.gradient(0.0f64, 0.0f64, app.width, 16.0f64, 0.0f64, 0x45484fffu64, 0x34363cffu64, true)
+  p.canvas.gradient(0.0f64, 15.0f64, app.width, 13.0f64, 0.0f64, 0x34363cffu64, 0x2e3036ffu64, true)
+  p.rect(0.0f64, 1.0f64, app.width, 1.0f64, 0xffffff24u64)
+  p.rect(0.0f64, 28.0f64, app.width, 1.0f64, 0x141518ffu64)
+  p.textCentered(app.width / 2.0f64, 19.0f64 - 1.0f64, 13.0f64, 600, 0x0000008cu64, stringFrom("Lur"))
+  p.textCentered(app.width / 2.0f64, 19.0f64, 13.0f64, 600, 0xd9dce1ffu64, stringFrom("Lur"))
+  if(app.drawTrafficLights) {
+    // The platform draws its own window buttons; a render without one shows where they go.
+    p.canvas.fillCircle(16.0f64, 14.0f64, 6.0f64, 0xff5f57ffu64)
+    p.canvas.fillCircle(36.0f64, 14.0f64, 6.0f64, 0xfebc2effu64)
+    p.canvas.fillCircle(56.0f64, 14.0f64, 6.0f64, 0x28c840ffu64)
+  }
+  app.addHit(0.0f64, 0.0f64, app.width, 28.0f64, HitKind.titlebar, 0, 0)
+}
+
+// The 160-point album art, and on it the visualiser chosen with the buttons that appear on hover.
+[effects(heap_alloc)]
+player_draw_art([Lur mut] app) {
+  [Painter] p{app.paint}
+  [f64] x{12.0f64}
+  [f64] y{38.0f64}
+  [f64] size{160.0f64}
+  [u64] accent{app.accent()}
+  [u64] lcd{lcd_of(accent)}
+  [i32] album{app.currentAlbum()}
+  p.canvas.shadow(x, y, size, size, 0.0f64, 28.0f64, 0.0f64, with_alpha(accent, 0.35f64))
+  p.rect(x, y, size, size, lcd_black())
+  [bool] scopeView{app.vizMode == 3 || app.vizMode == 4}
+  if(album >= 0 && !scopeView) {
+    app.loadCover(album)
+    if(app.library.albums[album].image != 0) {
+      p.canvas.image(Image{[handle] app.library.albums[album].image}, x + 1.0f64, y + 1.0f64, size - 2.0f64, size - 2.0f64, 0.0f64,
+                     1.0f64)
+    } else {
+      app.drawPlaceholderArt(x + 1.0f64, y + 1.0f64, size - 2.0f64, accent)
+    }
+  }
+  if(album < 0 && !scopeView) {
+    p.textCentered(x + size / 2.0f64, y + size / 2.0f64 + 4.0f64, 11.0f64, 600, text_dim(), stringFrom("No track"))
+  }
+  app.levels = vector<f64>()
+  if(app.vizMode == 1) {
+    // Spectrum bars over the lower part of the art.
+    p.canvas.gradient(x, y + size * 0.4f64, size, size * 0.6f64, 0.0f64, 0x00000000u64, 0x00000099u64, true)
+    [f64] barWidth{(size - 16.0f64 - 23.0f64 * 2.0f64) / 24.0f64}
+    for([i32 mut] i{0}; i < 24; ++i) {
+      [f64] height{64.0f64 * (0.06f64 + app.level(i, 24) * 0.94f64)}
+      p.rect(x + 8.0f64 + convert<f64>(i) * (barWidth + 2.0f64), y + size - 8.0f64 - height, barWidth, height,
+             with_alpha(lcd, 0.85f64))
+    }
+  }
+  if(app.vizMode == 2) {
+    // A halo of bars around the centre.
+    p.canvas.fillCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.75f64 / 2.0f64, 0x00000026u64)
+    p.canvas.fillCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.26f64, 0x0000008cu64)
+    for([i32 mut] i{0}; i < 48; ++i) {
+      [mut] band{i}
+      if(i >= 24) {
+        band = 47 - i
+      }
+      [f64] length{3.0f64 + app.level(band, 24) * 24.0f64}
+      [f64] angle{convert<f64>(i) * 7.5f64 * 3.14159265f64 / 180.0f64}
+      p.canvas.pushTransform(x + size / 2.0f64, y + size / 2.0f64, angle)
+      p.rect(-1.5f64, 34.0f64, 3.0f64, length, with_alpha(lcd, 0.9f64))
+      p.canvas.pop()
+    }
+  }
+  if(app.vizMode == 3) {
+    // Oscilloscope on a grid.
+    for([i32 mut] g{1}; g < 8; ++g) {
+      p.rect(x + convert<f64>(g) * 20.0f64, y + 1.0f64, 1.0f64, size - 2.0f64, 0xffffff0du64)
+      p.rect(x + 1.0f64, y + convert<f64>(g) * 20.0f64, size - 2.0f64, 1.0f64, 0xffffff0du64)
+    }
+    p.rect(x + 1.0f64, y + size / 2.0f64, size - 2.0f64, 1.0f64, 0xffffff1fu64)
+    [i32] points{54}
+    [mut] lastX{x + 1.0f64}
+    [mut] lastY{y + size / 2.0f64}
+    for([i32 mut] i{0}; i < points; ++i) {
+      [f64] px{x + 1.0f64 + (size - 2.0f64) * convert<f64>(i) / convert<f64>(points - 1)}
+      [f64] sample{app.audio.sample(i * 8, points * 8)}
+      [f64] py{y + size / 2.0f64 - sample * 70.0f64}
+      if(i > 0) {
+        p.canvas.line(lastX, lastY, px, py, 1.6f64, lcd)
+      }
+      lastX = px
+      lastY = py
+    }
+  }
+  if(app.vizMode == 4) {
+    // Spectrum analyser with falling peaks.
+    if(app.peaks.count() != 20) {
+      app.peaks = vector<f64>()
+      for([i32 mut] i{0}; i < 20; ++i) {
+        app.peaks.push(0.0f64)
+      }
+    }
+    [f64] areaTop{y + 12.0f64}
+    [f64] areaHeight{size - 52.0f64}
+    [f64] barWidth{(size - 20.0f64 - 19.0f64 * 3.0f64) / 20.0f64}
+    for([i32 mut] i{0}; i < 20; ++i) {
+      [f64] value{0.04f64 + app.level(i, 20) * 0.92f64}
+      [f64] height{areaHeight * value}
+      [f64] bx{x + 10.0f64 + convert<f64>(i) * (barWidth + 3.0f64)}
+      p.canvas.gradient(bx, areaTop + areaHeight - height, barWidth, height, 0.0f64, lcd, accent, true)
+      app.peaks[i] = most(value, app.peaks[i] - 0.025f64)
+      p.rect(bx, areaTop + areaHeight - areaHeight * app.peaks[i] - 2.0f64, barWidth, 2.0f64, text_bright())
+    }
+  }
+  p.bevel(x, y, size, size, edge_dark(), edge_light())
+  app.addHit(x, y, size, size, HitKind.art, 0, 0)
+  // The previous / next visualiser buttons and the name of the one shown, while the pointer is over the art.
+  if(app.artShown > 0.0f64) {
+    [f64] alpha{app.artShown}
+    [f64] by{y + size - 6.0f64 - 26.0f64}
+    p.canvas.fillCircle(x + 19.0f64, by + 13.0f64, 13.0f64, with_alpha(0xffffffffu64, 0.2f64 * alpha))
+    p.canvas.fillCircle(x + 19.0f64, by + 13.0f64, 12.0f64, with_alpha(lcd_black(), 0.55f64 * alpha))
+    p.canvas.line(x + 21.0f64, by + 9.5f64, x + 17.5f64, by + 13.0f64, 1.6f64, with_alpha(text_bright(), alpha))
+    p.canvas.line(x + 17.5f64, by + 13.0f64, x + 21.0f64, by + 16.5f64, 1.6f64, with_alpha(text_bright(), alpha))
+    p.canvas.fillCircle(x + size - 19.0f64, by + 13.0f64, 13.0f64, with_alpha(0xffffffffu64, 0.2f64 * alpha))
+    p.canvas.fillCircle(x + size - 19.0f64, by + 13.0f64, 12.0f64, with_alpha(lcd_black(), 0.55f64 * alpha))
+    p.canvas.line(x + size - 21.0f64, by + 9.5f64, x + size - 17.5f64, by + 13.0f64, 1.6f64, with_alpha(text_bright(), alpha))
+    p.canvas.line(x + size - 17.5f64, by + 13.0f64, x + size - 21.0f64, by + 16.5f64, 1.6f64, with_alpha(text_bright(), alpha))
+    [String] name{viz_name(app.vizMode)}
+    [f64] nameWidth{p.spacedWidth(10.0f64, 600, name.view().toAsciiUpper(), 0.4f64) + 14.0f64}
+    p.round(x + size / 2.0f64 - nameWidth / 2.0f64, by + 5.5f64, nameWidth, 15.0f64, 7.5f64, with_alpha(lcd_black(), 0.55f64 * alpha))
+    p.spaced(x + size / 2.0f64 - nameWidth / 2.0f64 + 7.0f64, by + 16.5f64, 10.0f64, 600, with_alpha(text_bright(), alpha),
+             name.view().toAsciiUpper(), 0.4f64)
+    app.addHit(x + 6.0f64, by, 26.0f64, 26.0f64, HitKind.vizPrevious, 0, 0)
+    app.addHit(x + size - 32.0f64, by, 26.0f64, 26.0f64, HitKind.vizNext, 0, 0)
+  }
+}
+
+// The level of band `band` of `bands`, 0 to 1 (quiet while paused).
+[f64 effects(none)]
+player_level([Lur] app, [i32] band, [i32] bands) {
+  if(app.playback != PlaybackState.playing) {
+    return(0.0f64)
+  }
+  return(app.audio.level(band, bands))
+}
+
+// A cover for an album without one: its colour and its initials.
+[effects(heap_alloc)]
+player_draw_placeholder_art([Lur] app, [f64] x, [f64] y, [f64] size, [u64] accent) {
+  [Painter] p{app.paint}
+  p.canvas.gradient(x, y, size, size, 0.0f64, mix_color(accent, 0x000000ffu64, 0.35f64), mix_color(accent, 0x000000ffu64, 0.75f64),
+                    true)
+  p.canvas.strokeCircle(x + size / 2.0f64, y + size / 2.0f64, size * 0.3f64, size * 0.02f64, with_alpha(lcd_of(accent), 0.5f64))
+}
+
+// Loads an album's cover the first time it is drawn: the file next to its tracks, the picture inside its first
+// file, or a download from its server.
+[effects(heap_alloc)]
+player_load_cover([Lur mut] app, [i32] album) {
+  if(app.library.albums[album].imageTried) {
+    return()
+  }
+  app.library.albums[album].imageTried = true
+  [String] location{app.library.albums[album].artLocation}
+  if(location.view().startsWith(stringFrom("http").view())) {
+    [String] path{app.coverCachePath(album)}
+    [Image] cached{load_image(path)}
+    if(cached.loaded()) {
+      app.useCover(album, cached)
+      return()
+    }
+    [u64] request{http_download(location, String{}, path)}
+    app.trackRequest(request, RequestKind.coverDownload, app.library.albums[album].key)
+    return()
+  }
+  [mut] image{load_image(location)}
+  if(!image.loaded() && location.count() > 0) {
+    [StringView] full{location.view()}
+    [i32] slash{full.lastIndexOf(stringFrom("/").view())}
+    if(slash >= 0) {
+      [String] folder{full.slice(0, slash + 1).toOwned()}
+      image = load_image(folder + stringFrom("cover.jpg"))
+      if(!image.loaded()) {
+        image = load_image(folder + stringFrom("folder.jpg"))
+      }
+      if(!image.loaded()) {
+        image = load_image(folder + stringFrom("Folder.jpg"))
+      }
+      if(!image.loaded()) {
+        image = load_image(folder + stringFrom("front.jpg"))
+      }
+    }
+  }
+  if(!image.loaded() && app.library.albums[album].count > 0) {
+    [i32] first{app.library.trackOf(album, 0)}
+    [String] path{app.coverCachePath(album)}
+    if(media_artwork(app.library.tracks[first].location, path)) {
+      image = load_image(path)
+    }
+  }
+  if(image.loaded()) {
+    app.useCover(album, image)
+  }
+}
+
+[effects(none)]
+player_use_cover([Lur mut] app, [i32] album, [Image] image) {
+  app.library.albums[album].image = image.handle
+  [u64] accent{image.accent()}
+  if(accent != 0) {
+    app.library.albums[album].accent = legible_accent(accent)
+  }
+}
+
+[String effects(heap_alloc)]
+player_cover_cache_path([Lur] app, [i32] album) {
+  [mut] path{app.dataFolder}
+  path.append("/covers/")
+  [StringView] key{app.library.albums[album].key.view()}
+  for([i32 mut] i{0}; i < key.count(); ++i) {
+    [i32] byte{convert<i32>(key.byteAt(i))}
+    if((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 122)) {
+      path.pushByte(key.byteAt(i))
+    } else {
+      path.append("_")
+    }
+  }
+  path.append(".img")
+  return(path)
+}
+
+// The title (sliding back and forth when too long), "artist - album", the facts and the volume.
+[effects(heap_alloc)]
+player_draw_now_playing([Lur mut] app) {
+  [Painter] p{app.paint}
+  [f64] x{182.0f64}
+  [f64] column{356.0f64}
+  [mut] title{stringFrom("Lur")}
+  [mut] subtitle{stringFrom("Pick a track to play")}
+  [mut] facts{vector<String>()}
+  [bool] hasTrack{app.current >= 0}
+  if(hasTrack) {
+    [Track] track{app.library.tracks[app.current]}
+    title = track.title
+    subtitle = own(track.artist) + stringFrom(" — ") + own(track.album)
+  }
+  // The title: 21 points; when it is wider than the column it slides to show its end, waits, and slides back.
+  [f64] titleWidth{p.width(21.0f64, 600, title)}
+  p.canvas.pushClip(x, 30.0f64, column, 32.0f64, 0.0f64)
+  [f64 mut] shift{0.0f64}
+  if(titleWidth > column) {
+    [f64] travel{titleWidth - column}
+    [f64] cycle{6.0f64 + travel / 25.0f64}
+    [f64] phase{app.titleClock - round_down(app.titleClock / cycle) * cycle}
+    [f64] t{phase / cycle}
+    if(t > 0.18f64 && t < 0.5f64) {
+      shift = travel * ease_in_out((t - 0.18f64) / 0.32f64)
+    } else {
+      if(t >= 0.5f64 && t < 0.68f64) {
+        shift = travel
+      } else {
+        if(t >= 0.68f64) {
+          shift = travel * (1.0f64 - ease_in_out((t - 0.68f64) / 0.32f64))
+        }
+      }
+    }
+  }
+  p.text(x - shift, 55.5f64, 21.0f64, 600, text_bright(), title)
+  p.canvas.pop()
+  [f64] plays{app.drawPlays(x + column, 76.0f64)}
+  p.text(x, 76.0f64, 13.0f64, 400, text_normal(), p.fit(subtitle, 13.0f64, 400, column - plays))
+  // The facts: two columns of label, dotted leader and value.
+  [mut] year{String{}}
+  [mut] format{String{}}
+  [mut] genre{String{}}
+  [mut] bitrate{String{}}
+  [mut] position{String{}}
+  [mut] stream{String{}}
+  [mut] direct{true}
+  if(hasTrack) {
+    [Track] track{app.library.tracks[app.current]}
+    if(track.year > 0) {
+      year = stringFromI32(track.year)
+    }
+    format = track.format
+    if(track.sampleRate > 0) {
+      format = format + stringFrom(" · ") + khz_text(track.sampleRate)
+    }
+    genre = track.genre
+    if(genre.count() == 0 && track.albumIndex >= 0 && track.albumIndex < app.library.albums.count()) {
+      // A track that names none has its album's: that of the album's other tracks.
+      genre = app.library.albums[track.albumIndex].genre
+    }
+    if(track.bitrate > 0) {
+      bitrate = grouped_number(track.bitrate) + stringFrom(" kbps")
+    }
+    if(app.pq.count() > 0 && app.pq.position >= 0) {
+      position = two_digits(app.pq.position + 1) + stringFrom("/") + two_digits(app.pq.count())
+    }
+    direct = !track.transcode
+    if(direct) {
+      stream = stringFrom("Direct Play")
+    } else {
+      stream = stringFrom("Transcoding")
+    }
+    if(track.source == SourceKind.local) {
+      stream = stringFrom("Local File")
+    }
+  }
+  [f64] half{(column - 18.0f64) / 2.0f64}
+  app.drawFact(x, 100.0f64, half, stringFrom("YEAR"), year)
+  app.drawFact(x + half + 18.0f64, 100.0f64, half, stringFrom("FORMAT"), format)
+  app.drawFact(x, 122.0f64, half, stringFrom("GENRE"), genre)
+  app.drawFact(x + half + 18.0f64, 122.0f64, half, stringFrom("BITRATE"), bitrate)
+  app.drawFact(x, 144.0f64, half, stringFrom("TRACK"), position)
+  app.drawFact(x + half + 18.0f64, 144.0f64, half, stringFrom("STREAM"), stream)
+  if(hasTrack) {
+    [f64] streamWidth{p.width(12.5f64, 500, stream)}
+    [u64] lcd{app.lcd()}
+    if(direct) {
+      p.dot(x + column - streamWidth - 8.0f64, 152.0f64, lcd, lcd)
+    } else {
+      p.dot(x + column - streamWidth - 8.0f64, 152.0f64, window_grey(), text_dim())
+    }
+  }
+  // Volume: a thick slider across the column.
+  [f64] labelWidth{p.label(x, 192.5f64, text_normal(), stringFrom("VOL"))}
+  [f64] trackX{x + labelWidth + 8.0f64}
+  [f64] trackWidth{column - labelWidth - 8.0f64}
+  p.well(trackX, 184.0f64, trackWidth, 10.0f64, well_black())
+  [f64] thumbX{trackX + (trackWidth - 20.0f64) * app.volume}
+  p.canvas.gradient(thumbX, 181.0f64, 20.0f64, 16.0f64, 0.0f64, 0x666a77ffu64, 0x3a3d46ffu64, true)
+  p.bevel(thumbX, 181.0f64, 20.0f64, 16.0f64, 0x8a8e9affu64, edge_dark())
+  app.addHit(trackX - 4.0f64, 178.0f64, trackWidth + 8.0f64, 22.0f64, HitKind.volume, 0, 0)
+}
+
+[effects(heap_alloc)]
+player_draw_fact([Lur] app, [f64] x, [f64] top, [f64] width, [String] label, [String] value) {
+  [Painter] p{app.paint}
+  [f64] baseline{top + 12.0f64}
+  [f64] labelWidth{p.label(x, baseline, text_normal(), label)}
+  [mut] shown{value}
+  if(shown.count() == 0) {
+    shown = stringFrom("—")
+  }
+  [f64 mut] reserve{0.0f64}
+  if(label.view().equalsText("STREAM") && value.count() > 0) {
+    reserve = 11.0f64
+  }
+  // A value of several parts (genres, the format and its rate) loses whole parts from its end before it is
+  // cut short.
+  [f64] room{width - labelWidth - 16.0f64 - reserve}
+  [String] between{stringFrom(" · ")}
+  while(p.width(12.5f64, 500, shown) > room && shown.view().contains(between.view())) {
+    [String] shorter{shown.view().slice(0, shown.view().lastIndexOf(between.view())).toOwned()}
+    shown = shorter
+  }
+  [String] fitted{p.fit(shown, 12.5f64, 500, room)}
+  [f64] valueWidth{p.width(12.5f64, 500, fitted)}
+  p.textRight(x + width, baseline, 12.5f64, 500, text_bright(), fitted)
+  // A dotted leader between the label and the value.
+  [f64] from{x + labelWidth + 6.0f64}
+  [f64] to{x + width - valueWidth - 6.0f64 - reserve}
+  [mut] dot{from}
+  while(dot < to) {
+    p.rect(dot, baseline, 1.0f64, 1.0f64, edge_light())
+    dot = dot + 3.0f64
+  }
+}
+
+// The seek bar: delegates rendering to `SeekBarConfig` and registers the hit target.
+[effects(heap_alloc)]
+player_draw_seek_bar([Lur mut] app) {
+  [f64] x{seek_bar_x()}
+  [f64] y{seek_bar_y()}
+  [f64] width{seek_bar_width()}
+  [f64] height{seek_bar_height()}
+  [f64] elapsed{app.elapsed()}
+  [f64] duration{app.trackDuration()}
+  [f64 mut] fraction{0.0f64}
+  if(duration > 0.0f64) {
+    fraction = clamp_unit(elapsed / duration)
+  }
+  [bool] hasTrack{app.current >= 0}
+  [bool] hovered{app.hovered(x, y, width, height)}
+  [bool] over{hasTrack && (app.seeking || hovered)}
+  [vector<f64> mut] levels{vector<f64>()}
+  if(app.seekBar.live && hasTrack) {
+    for([i32 mut] i{0}; i < 14; ++i) {
+      levels.push(app.level(i, 14))
+    }
+  }
+  app.seekBar.drawBar(app.paint, fraction, elapsed, duration, app.accent(), hasTrack, hovered, over,
+                       app.pointerX, app.wave, levels)
+  app.addHit(x, y, width, height, HitKind.seek, 0, 0)
+}
+
+// While the pointer is over the seek bar, the time it points at, in a box above it (drawn last, over the rest).
+[effects(heap_alloc)]
+player_draw_seek_tip([Lur] app) {
+  if(!app.seekBar.tip) {
+    return()
+  }
+  if(app.current < 0 ||
+     !(app.seeking || app.hovered(seek_bar_x(), seek_bar_y(), seek_bar_width(), seek_bar_height()))) {
+    return()
+  }
+  app.seekBar.drawTip(app.paint, app.trackDuration(), app.pointerX)
+}
+
+// The playing track's length: what its tags or server say, else what the player found.
+[f64 effects(none)]
+player_track_duration([Lur] app) {
+  [f64 mut] duration{0.0f64}
+  if(app.current >= 0) {
+    duration = app.library.tracks[app.current].duration
+  }
+  if(duration <= 0.0f64) {
+    duration = app.audio.duration()
+  }
+  return(duration)
+}
+
+// Previous, play, pause, stop, next; on the right the Shuffle, Repeat and Playlist toggles; and between them the
+// five stars of the playing track's rating.
+[effects(heap_alloc)]
+player_draw_transport([Lur mut] app) {
+  [Painter] p{app.paint}
+  [f64] y{258.0f64}
+  for([i32 mut] i{0}; i < 5; ++i) {
+    [f64] bx{12.0f64 + convert<f64>(i) * 42.0f64}
+    [HitKind] kind{transport_kind(i)}
+    [bool] down{app.pressed == kind && app.hovered(bx, y, 40.0f64, 34.0f64)}
+    p.button(bx, y, 40.0f64, 34.0f64, down)
+    [f64] cx{bx + 20.0f64}
+    [f64] cy{y + 17.0f64}
+    [u64] ink{text_bright()}
+    if(i == 0) {
+      p.rect(cx - 6.0f64, cy - 5.0f64, 2.5f64, 10.0f64, ink)
+      p.canvas.triangle(cx + 6.0f64, cy - 5.0f64, cx - 2.5f64, cy, cx + 6.0f64, cy + 5.0f64, ink)
+    }
+    if(i == 1) {
+      p.canvas.triangle(cx - 4.0f64, cy - 5.5f64, cx + 5.5f64, cy, cx - 4.0f64, cy + 5.5f64, ink)
+    }
+    if(i == 2) {
+      p.rect(cx - 4.5f64, cy - 5.0f64, 3.2f64, 10.0f64, ink)
+      p.rect(cx + 1.3f64, cy - 5.0f64, 3.2f64, 10.0f64, ink)
+    }
+    if(i == 3) {
+      p.rect(cx - 4.5f64, cy - 4.5f64, 9.0f64, 9.0f64, ink)
+    }
+    if(i == 4) {
+      p.canvas.triangle(cx - 6.0f64, cy - 5.0f64, cx + 2.5f64, cy, cx - 6.0f64, cy + 5.0f64, ink)
+      p.rect(cx + 3.5f64, cy - 5.0f64, 2.5f64, 10.0f64, ink)
+    }
+    app.addHit(bx, y, 40.0f64, 34.0f64, kind, 0, 0)
+  }
+  [f64 mut] right{538.0f64}
+  right = app.drawToggle(right, y + 6.0f64, stringFrom("PLAYLIST"), app.libOpen, HitKind.playlistToggle, 0)
+  right = app.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("REPEAT"), app.pq.repeatOn, HitKind.repeatToggle, 0)
+  right = app.drawToggle(right - 2.0f64, y + 6.0f64, stringFrom("SHUFFLE"), app.pq.shuffle, HitKind.shuffle, 0)
+  // The stars sit in the middle of what is left between the buttons and the toggles.
+  app.drawRating((220.0f64 + right) / 2.0f64, y + 17.0f64)
+}
+
+// The playing track's rating as five stars around (cx, cy), half a star at a time. Under the pointer they show
+// what a press would give; a press on the rating it has takes the rating away.
+[effects(heap_alloc)]
+player_draw_rating([Lur mut] app, [f64] cx, [f64] cy) {
+  [Painter] p{app.paint}
+  [f64] pitch{17.0f64}
+  [f64] left{cx - pitch * 2.5f64}
+  app.ratingLeft = left
+  [bool] live{app.current >= 0}
+  [mut] shown{0}
+  [u64 mut] ink{app.lcd()}
+  if(live) {
+    shown = app.ratingOf(app.current)
+    if(app.now < app.ratingFlash) {
+      // The server did not take the last one.
+      ink = warm_red()
+    }
+    [bool] over{app.hovered(left - 4.0f64, cy - 13.0f64, pitch * 5.0f64 + 8.0f64, 26.0f64)}
+    if(over && (app.pressed == HitKind.none || app.pressed == HitKind.rating)) {
+      [i32] would{app.ratingUnder(app.pointerX)}
+      if(would != shown) {
+        shown = would
+        ink = mix_color(app.lcd(), 0xffffffffu64, 0.45f64)
+      }
+    }
+    app.addHit(left - 4.0f64, cy - 13.0f64, pitch * 5.0f64 + 8.0f64, 26.0f64, HitKind.rating, 0, 0)
+  }
+  for([i32 mut] i{0}; i < 5; ++i) {
+    [f64] sx{left + pitch * (convert<f64>(i) + 0.5f64)}
+    // An empty star is pressed into the panel: a light edge under a dark shape.
+    p.star(sx, cy + 1.6f64, 8.0f64, 0x41444dffu64)
+    if(live) {
+      p.star(sx, cy + 0.6f64, 8.0f64, 0x15161affu64)
+    } else {
+      p.star(sx, cy + 0.6f64, 8.0f64, 0x202228ffu64)
+    }
+    [i32] halves{shown - i * 2}
+    if(halves >= 2) {
+      p.star(sx, cy + 0.6f64, 8.0f64, ink)
+    }
+    if(halves == 1) {
+      p.canvas.pushClip(sx - 9.0f64, cy - 9.0f64, 9.0f64, 20.0f64, 0.0f64)
+      p.star(sx, cy + 0.6f64, 8.0f64, ink)
+      p.canvas.pop()
+    }
+  }
+}
+
+// The rating a press at `x` gives, in half stars: the left half of the third star is 5.
+[i32 effects(none)]
+player_rating_under([Lur] app, [f64] x) {
+  [mut] halves{convert<i32>(round_down((x - app.ratingLeft) / 8.5f64)) + 1}
+  if(halves < 1) {
+    halves = 1
+  }
+  if(halves > 10) {
+    halves = 10
+  }
+  return(halves)
+}
+

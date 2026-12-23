@@ -4,7 +4,7 @@ import /std/collections/*
 import /std/text/*
 import /std/text/view/*
 import /std/test/*
-import<"../../src/genre.prime">
+import<"../../src/domain/genre.prime">
 
 [test void effects(heap_alloc)]
 test_genre_is_number() {
