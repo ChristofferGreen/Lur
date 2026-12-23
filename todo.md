@@ -13,13 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T14 — Extract source fetchers & paged job queue into `src/sources/`
-- **Scope:** Move local folder scanning (`src/sources/local.prime`), Plex pagination/genres/timeline reporting (`src/sources/plex.prime`), and Jellyfin pagination/auth (`src/sources/jellyfin.prime`) out of `src/app.prime`. Replace parallel vectors with typed structs: `InFlightRequest` (`requests`/`requestKinds`/`requestKeys`), `FetchJob` (`jobKinds`/`jobKeys`/`jobUrls`), and `PlexShelf` (`plexShelves`/`Names`/`Ids`/`Totals`/`Loaded`/`On`).
-- **Acceptance criteria:**
-  - No parallel request/job/shelf vectors remain on `Lur`.
-  - Source modules cleanly separate HTTP/JSON parsing from UI drawing.
-  - Unit, headless, and HTTP integration tests all pass.
-
 ### T15 — Split remaining UI views & input handling out of `src/app.prime`
 - **Scope:** Extract remaining view and input sections into `src/ui/` modules (`player_view.prime`, `playlist_view.prime`, `sources_view.prime`, `overlays_view.prime`, `layout.prime`, `input.prime`) and move existing `src/model.prime`, `src/genre.prime`, `src/text.prime`, `src/draw.prime`, `src/ui_types.prime` into their target `domain/` / `ui/` folders.
 - **Acceptance criteria:**
