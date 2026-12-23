@@ -1,0 +1,58 @@
+// HTTP worker: offloads synchronous HTTP requests and cover downloads from the UI thread
+// onto a main()-owned worker task communicating over bounded channels.
+
+import /std/sync/*
+import /std/text/*
+import /std/text/view/*
+
+[struct]
+HttpJob() {
+  [u64 mut] id{0}
+  [String mut] method{String{}}
+  [String mut] url{String{}}
+  [String mut] headers{String{}}
+  [String mut] body{String{}}
+  [String mut] destPath{String{}}
+  [bool mut] isDownload{false}
+  [i32 mut] timeoutMs{30000}
+}
+
+[struct]
+HttpResult() {
+  [u64 mut] id{0}
+  [i32 mut] status{0}
+  [String mut] body{String{}}
+  [String mut] error{String{}}
+  [bool mut] isDownload{false}
+}
+
+// Worker loop owned by main(). Executes each job synchronously via thread_safe C FFI,
+// posts the result via trySend so shutdown never deadlocks, and wakes the UI event loop.
+// Exits cleanly once `jobs` is closed and drained.
+[effects(heap_alloc, channel, ffi)]
+run_http_worker([Channel<HttpJob>] jobs, [Channel<HttpResult>] done) {
+  [bool mut] open{true}
+  while(open) {
+    pick(jobs.receive()) {
+      none {
+        open = false
+      }
+      some(job) {
+        [HttpResult mut] result{HttpResult{}}
+        result.id = job.id
+        result.isDownload = job.isDownload
+        if(job.isDownload) {
+          result.status = ffi_http_download(job.url, job.headers, job.destPath, job.timeoutMs)
+          result.body = job.destPath
+        } else {
+          [FfiHttpResponse] resp{ffi_http_request(job.method, job.url, job.headers, job.body, job.timeoutMs)}
+          result.status = resp.status
+          result.body = resp.body
+          result.error = resp.error
+        }
+        done.trySend(result)
+        ffi_ui_wake()
+      }
+    }
+  }
+}

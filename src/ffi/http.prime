@@ -1,0 +1,100 @@
+// Checked C-ABI bindings for Lur's synchronous, thread-safe HTTP client (native/lur_http.h).
+// Linked against native/lur_http_curl.c (appkit) or native/lur_http_fixtures.c (headless).
+
+import /std/ffi/*
+import /std/text/*
+import /std/text/view/*
+
+[namespace extern(abi="c", header="lur_http.h")]
+lur_http_abi {
+  [extern(symbol="lur_http_request") thread_safe trusted effects(ffi) return<u64>]
+  request([c_str] method, [c_str] url, [c_str] headers, [c_str] body, [i32] timeoutMs) {}
+
+  [extern(symbol="lur_http_resp_status") thread_safe trusted effects(ffi) return<i32>]
+  resp_status([u64] handle) {}
+
+  [extern(symbol="lur_http_resp_body") thread_safe trusted effects(ffi) return<RawPointer<c_void>>]
+  resp_body([u64] handle) {}
+
+  [extern(symbol="lur_http_resp_error") thread_safe trusted effects(ffi) return<RawPointer<c_void>>]
+  resp_error([u64] handle) {}
+
+  [extern(symbol="lur_http_resp_free") thread_safe trusted effects(ffi) return<void>]
+  resp_free([u64] handle) {}
+
+  [extern(symbol="lur_http_download") thread_safe trusted effects(ffi) return<i32>]
+  download([c_str] url, [c_str] headers, [c_str] destPath, [i32] timeoutMs) {}
+}
+
+// RAII handle for an HTTP response allocated by lur_http_request.
+// Automatically calls lur_http_resp_free on destruction or reset when handle != 0.
+[public struct]
+ManagedHttpResponse() {
+  [public u64 mut] handle{0}
+
+  [public i32 effects(ffi)]
+  status() {
+    if(this.handle == 0u64) {
+      return(0i32)
+    }
+    return(/lur_http_abi/resp_status(this.handle))
+  }
+
+  [public unsafe String effects(ffi, heap_alloc)]
+  body() {
+    if(this.handle == 0u64) {
+      return(String{})
+    }
+    return(takeCStr(/lur_http_abi/resp_body(this.handle)))
+  }
+
+  [public unsafe String effects(ffi, heap_alloc)]
+  error() {
+    if(this.handle == 0u64) {
+      return(String{})
+    }
+    return(takeCStr(/lur_http_abi/resp_error(this.handle)))
+  }
+
+  [public mut effects(ffi)]
+  reset() {
+    if(this.handle != 0u64) {
+      /lur_http_abi/resp_free(this.handle)
+      this.handle = 0u64
+    }
+  }
+
+  [public mut effects(ffi)]
+  Destroy() {
+    this.reset()
+  }
+}
+
+[public struct]
+FfiHttpResponse() {
+  [public i32 mut] status{0}
+  [public String mut] body{String{}}
+  [public String mut] error{String{}}
+}
+
+// Safe facade for synchronous HTTP GET/POST/PUT requests.
+[public unsafe FfiHttpResponse effects(ffi, heap_alloc)]
+ffi_http_request([String] method, [String] url, [String] headers, [String] body, [i32] timeoutMs) {
+  [FfiHttpResponse mut] out{FfiHttpResponse{}}
+  [ManagedHttpResponse mut] resp{ManagedHttpResponse{[handle] /lur_http_abi/request(method.view(), url.view(), headers.view(), body.view(), timeoutMs)}}
+  if(resp.handle == 0u64) {
+    out.status = 0i32
+    out.error = stringFrom("allocation failed")
+    return(out)
+  }
+  out.status = resp.status()
+  out.body = resp.body()
+  out.error = resp.error()
+  return(out)
+}
+
+// Safe facade for synchronous HTTP file downloads.
+[public unsafe i32 effects(ffi)]
+ffi_http_download([String] url, [String] headers, [String] destPath, [i32] timeoutMs) {
+  return(/lur_http_abi/download(url.view(), headers.view(), destPath.view(), timeoutMs))
+}

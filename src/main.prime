@@ -13,9 +13,11 @@ import /std/ui/native/*
 import /std/ui/canvas/*
 import /std/sync/*
 import<"./ffi/native_ui_abi.prime">
+import<"./ffi/http.prime">
 import<"./domain/model.prime">
 import<"./workers/artwork.prime">
 import<"./workers/indexer.prime">
+import<"./workers/http_worker.prime">
 import<"./domain/text.prime">
 import<"./domain/genre.prime">
 import<"./ui/draw.prime">
@@ -90,7 +92,7 @@ build_menus() {
   ps_ui_menu_bar_add_role(window, 2)
 }
 
-[int effects(heap_alloc, io_out, task, channel)]
+[int effects(heap_alloc, io_out, task, channel, ffi)]
 main() {
   if(!ps_ui_init("Lur")) {
     return(1)
@@ -104,11 +106,16 @@ main() {
   [Channel<IndexJob>] indexJobs{Channel<IndexJob>{[capacity] 8i32}}
   [Channel<IndexResult>] indexDone{Channel<IndexResult>{[capacity] 8i32}}
   [Task<void>] indexWorker{[spawn] run_index_worker(indexJobs, indexDone)}
+  [Channel<HttpJob>] httpJobs{Channel<HttpJob>{[capacity] 32i32}}
+  [Channel<HttpResult>] httpDone{Channel<HttpResult>{[capacity] 32i32}}
+  [Task<void>] httpWorker{[spawn] run_http_worker(httpJobs, httpDone)}
   [mut] lur{Lur{}}
   lur.artJobs = artJobs
   lur.artDone = artDone
   lur.indexJobs = indexJobs
   lur.indexDone = indexDone
+  lur.httpJobs = httpJobs
+  lur.httpResults = httpDone
   lur.start(window)
   lur.draw()
   ps_ui_window_show(window)
@@ -125,6 +132,8 @@ main() {
   wait(artWorker)
   indexJobs.close()
   wait(indexWorker)
+  httpJobs.close()
+  wait(httpWorker)
   [bool mut] moreArt{true}
   while(moreArt) {
     pick(artDone.tryReceive()) {

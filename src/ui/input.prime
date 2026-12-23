@@ -9,7 +9,7 @@ import /std/ui/native/*
 import /std/ui/canvas/*
 
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 input_mouse_down([Lur mut] app, [f64] x, [f64] y, [i32] clicks, [i32] modifiers) {
   app.pointerX = x
   app.pointerY = y
@@ -265,7 +265,7 @@ input_scrolled([Lur mut] app, [f64] x, [f64] y, [f64] distance) {
   }
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 input_key_down([Lur mut] app, [i32] key, [i32] modifiers) {
   [bool] command{(modifiers & 8) != 0}
   if(command && (key == 110 || key == 78)) {
@@ -456,7 +456,7 @@ input_apply_design([Lur] app) {
   }
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 input_show_playlist([Lur mut] app, [i32] index) {
   if(index < 0 || index >= app.playlists.count()) {
     return()
@@ -555,7 +555,7 @@ input_start_drag([Lur mut] app) {
   app.dragSource = index
 }
 
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 input_drop_dragged([Lur mut] app) {
   [HitKind mut] kind{HitKind.none}
   if(app.dragKind == DragKind.track) {
@@ -575,7 +575,7 @@ input_drop_dragged([Lur mut] app) {
 
 // Adds a track, an album, an artist's albums or a playlist's entries to the end of the shown playlist and plays the
 // first of them. A playlist from a server is changed there (Plex keeps it), so only Lur's own take additions here.
-[effects(heap_alloc)]
+[effects(heap_alloc, channel)]
 input_add_from_panel([Lur mut] app, [HitKind] kind, [i32] index, [bool] play) {
   [mut] at{app.shownIndex()}
   if(at >= 0 && app.playlists[at].source != SourceKind.local) {

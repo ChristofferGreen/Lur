@@ -34,13 +34,17 @@ build([Build mut] b) {
   includeArg = includeArg + primestruct
   includeArg.append("/runtime/ui/include")
   cc.linkArg(includeArg.view())
+  cc.linkArg("-Inative")
   [bool] headless{backend.equalsText("headless")}
   if(headless) {
+    cc.linkArg("native/lur_http_fixtures.c")
     cc.linkArg(library_path(buildDir, "libprimec_ui_headless_lib.a").view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
     b.executable("headless/lur", cc, "src/main.prime")
   }
   if(!headless) {
+    cc.linkArg("native/lur_http_curl.c")
+    cc.linkArg("-lcurl")
     cc.linkArg(library_path(buildDir, "libprimec_ui_appkit_lib.a").view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
     cc.linkArg("-framework")

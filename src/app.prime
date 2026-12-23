@@ -251,6 +251,11 @@ Lur() {
   [Channel<IndexResult> mut] indexDone{Channel<IndexResult>{[capacity] 1i32}}
   [i32 mut] indexGen{0}
   [bool mut] indexPending{false}
+  // Bounded channels connecting the UI thread to the main()-owned HTTP worker.
+  [Channel<HttpJob> mut] httpJobs{Channel<HttpJob>{[capacity] 1i32}}
+  [Channel<HttpResult> mut] httpResults{Channel<HttpResult>{[capacity] 1i32}}
+  [u64 mut] nextHttpId{1}
+  [i32 mut] httpTimeoutMs{30000}
 
   // --- Lookups ------------------------------------------------------------------------------------------------
 
@@ -548,7 +553,7 @@ Lur() {
   // --- Playback -----------------------------------------------------------------------------------------------
 
   // Plays position `at` of the playlist `id`.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   playAt([String copy] id, [i32] at) {
     [vector<i32>] tracks{this.flatTracks(id.view())}
     if(!this.pq.selectTrack(id, tracks, at)) {
@@ -580,7 +585,7 @@ Lur() {
     this.audio.seek(seconds)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   startTrack([i32] track) {
     [bool] sameAlbum{this.current >= 0 && track >= 0 &&
                      this.library.tracks[this.current].albumIndex == this.library.tracks[track].albumIndex}
@@ -619,7 +624,7 @@ Lur() {
     this.waveform.start(this.library.tracks[this.current].location, wave_bars())
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   playPressed() {
     if(this.current < 0) {
       // Nothing played yet: the shown playlist from its selection or its start.
@@ -665,7 +670,7 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   nextPressed() {
     if(this.pq.count() == 0) {
       return()
@@ -681,7 +686,7 @@ Lur() {
     this.follow = true
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   previousPressed() {
     if(this.pq.count() == 0) {
       return()
@@ -700,7 +705,7 @@ Lur() {
     this.follow = true
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   trackEnded() {
     this.playback = PlaybackState.ended
     this.toldFinished = true
@@ -810,8 +815,8 @@ Lur() {
       } else {
         if(!this.plexAuth.polling && now >= this.plexAuth.pollAt) {
           this.plexAuth.polling = true
-          this.trackRequest(http_get(plex_tv_url() + stringFrom("/api/v2/pins/") + own(this.plexAuth.pinId),
-                                     this.plexAuth.tvHeaders()), RequestKind.plexSignPoll,
+          this.trackRequest(this.httpGet(plex_tv_url() + stringFrom("/api/v2/pins/") + own(this.plexAuth.pinId),
+                                           this.plexAuth.tvHeaders()), RequestKind.plexSignPoll,
                             stringFromI32(this.plexAuth.run))
         }
       }
@@ -949,7 +954,7 @@ Lur() {
     }
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   applyArtResult([ArtResult] result) {
     [i32] album{this.library.findAlbum(result.albumKey.view())}
     if(album < 0 || result.generation != this.artGeneration || this.library.albums[album].image != 0u64) {
@@ -966,7 +971,7 @@ Lur() {
     if(result.needsDownload) {
       [String] location{this.library.albums[album].artLocation}
       if(location.view().startsWith(stringFrom("http").view())) {
-        [u64] request{http_download(location, String{}, this.coverCachePath(album))}
+        [u64] request{this.httpDownload(location, String{}, this.coverCachePath(album))}
         this.trackRequest(request, RequestKind.coverDownload, this.library.albums[album].key)
       }
       return()
@@ -1106,7 +1111,7 @@ Lur() {
 
   // Rates a track (0 takes its rating away). A Plex track's rating goes to its server, and comes back if the
   // server does not take it; another track's is written to ratings.tsv.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   setRating([i32] track, [i32] halves) {
     if(track < 0 || track >= this.library.tracks.count() || halves < 0 || halves > 10) {
       return()
@@ -1135,7 +1140,7 @@ Lur() {
       note = note + stringFromI32(before)
       note.append("|")
       note = note + stringFromI32(this.ratingSerial)
-      [u64] request{http_put(link, this.plexHeaders(), String{})}
+      [u64] request{this.httpPut(link, this.plexHeaders(), String{})}
       if(request == 0) {
         this.library.tracks[track].rating = before
         [i32] stagedRevert{this.stagingLibrary.findTrack(key.view())}
@@ -1370,7 +1375,7 @@ Lur() {
   }
 
   // --- Input -------------------------------------------------------------------------------------------------
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   mouseDown([f64] x, [f64] y, [i32] clicks, [i32] modifiers) {
     input_mouse_down(this, x, y, clicks, modifiers)
   }
@@ -1395,7 +1400,7 @@ Lur() {
     input_scrolled(this, x, y, distance)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   keyDown([i32] key, [i32] modifiers) {
     input_key_down(this, key, modifiers)
   }
@@ -1430,7 +1435,7 @@ Lur() {
     input_apply_design(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   showPlaylist([i32] index) {
     input_show_playlist(this, index)
   }
@@ -1450,12 +1455,12 @@ Lur() {
     input_start_drag(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   dropDragged() {
     input_drop_dragged(this)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   addFromPanel([HitKind] kind, [i32] index, [bool] play) {
     input_add_from_panel(this, kind, index, play)
   }
@@ -1466,6 +1471,65 @@ Lur() {
   }
 
   // --- Sources ------------------------------------------------------------------------------------------------
+
+  [mut effects(none)]
+  httpSetTimeout([f64] seconds) {
+    this.httpTimeoutMs = convert<i32>(seconds * 1000.0f64)
+  }
+
+  [u64 mut effects(heap_alloc, channel)]
+  enqueueHttp([String copy] method, [String copy] url, [String copy] headers, [String copy] body, [String copy] destPath, [bool] isDownload) {
+    [u64] id{this.nextHttpId}
+    this.nextHttpId = this.nextHttpId + 1u64
+    [HttpJob mut] job{HttpJob{}}
+    job.id = id
+    job.method = method
+    job.url = url
+    job.headers = headers
+    job.body = body
+    job.destPath = destPath
+    job.isDownload = isDownload
+    job.timeoutMs = this.httpTimeoutMs
+    if(!this.httpJobs.trySend(job)) {
+      return(0u64)
+    }
+    return(id)
+  }
+
+  [u64 mut effects(heap_alloc, channel)]
+  httpGet([String copy] url, [String copy] headers) {
+    return(this.enqueueHttp(stringFrom("GET"), url, headers, String{}, String{}, false))
+  }
+
+  [u64 mut effects(heap_alloc, channel)]
+  httpPost([String copy] url, [String copy] headers, [String copy] body) {
+    return(this.enqueueHttp(stringFrom("POST"), url, headers, body, String{}, false))
+  }
+
+  [u64 mut effects(heap_alloc, channel)]
+  httpPut([String copy] url, [String copy] headers, [String copy] body) {
+    return(this.enqueueHttp(stringFrom("PUT"), url, headers, body, String{}, false))
+  }
+
+  [u64 mut effects(heap_alloc, channel)]
+  httpDownload([String copy] url, [String copy] headers, [String copy] destPath) {
+    return(this.enqueueHttp(stringFrom("GET"), url, headers, String{}, destPath, true))
+  }
+
+  [mut effects(heap_alloc, channel)]
+  drainHttpResults() {
+    [bool mut] more{true}
+    while(more) {
+      pick(this.httpResults.tryReceive()) {
+        none {
+          more = false
+        }
+        some(result) {
+          this.httpDone(result.id, result.status, result.body)
+        }
+      }
+    }
+  }
 
   [mut effects(heap_alloc)]
   trackRequest([u64] request, [RequestKind] kind, [String] key) {
@@ -1493,7 +1557,7 @@ Lur() {
   }
 
   // Reads a source again: scans the music folder, or asks the server for its music and playlists.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   connectSource([i32] s) {
     this.sources[s].problem = String{}
     this.sources[s].hint = String{}
@@ -1524,9 +1588,9 @@ Lur() {
       }
       this.sources[1].serverMeta = stringFrom("Plex Media Server")
       // The first question finds out whether the server is there: it does not wait long.
-      http_set_timeout(8.0f64)
-      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/"), this.plexHeaders()), RequestKind.plexRoot, String{})
-      http_set_timeout(30.0f64)
+      this.httpSetTimeout(8.0f64)
+      this.trackRequest(this.httpGet(own(this.plexUrl) + stringFrom("/"), this.plexHeaders()), RequestKind.plexRoot, String{})
+      this.httpSetTimeout(30.0f64)
     }
     if(s == 2) {
       if(this.jellyfinUrl.count() == 0 || this.jellyfinKey.count() == 0) {
@@ -1539,12 +1603,12 @@ Lur() {
         this.sources[2].server = host_of(this.jellyfinUrl.view())
       }
       this.sources[2].serverMeta = stringFrom("Jellyfin")
-      http_set_timeout(8.0f64)
-      this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/System/Info/Public"), this.jellyfinHeaders()),
+      this.httpSetTimeout(8.0f64)
+      this.trackRequest(this.httpGet(own(this.jellyfinUrl) + stringFrom("/System/Info/Public"), this.jellyfinHeaders()),
                         RequestKind.jellyfinInfo, String{})
-      this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users/Me"), this.jellyfinHeaders()),
+      this.trackRequest(this.httpGet(own(this.jellyfinUrl) + stringFrom("/Users/Me"), this.jellyfinHeaders()),
                         RequestKind.jellyfinMe, String{})
-      http_set_timeout(30.0f64)
+      this.httpSetTimeout(30.0f64)
     }
   }
 
@@ -1620,7 +1684,7 @@ Lur() {
     this.flushPendingIndex()
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   applyIndexResult([IndexResult] result) {
     if(result.generation < this.indexGen) {
       return()
@@ -1803,13 +1867,13 @@ Lur() {
   // --- Reading a library a page at a time ------------------------------------------------------------------------
 
   // Puts a question to a server in line: `kind` says which answer it is, `key` what it is about.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   enqueue([RequestKind] kind, [String copy] key, [String copy] url) {
     this.jobs.enqueue(kind, key, url)
     this.pumpJobs()
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   pumpJobs() {
     while(this.jobs.flying < 2 && this.jobs.hasNext()) {
       [FetchJob] job{this.jobs.popNext()}
@@ -1817,7 +1881,7 @@ Lur() {
       if(request_kind_uses_plex_headers(job.kind)) {
         headers = this.plexHeaders()
       }
-      [u64] request{http_get(job.url, headers)}
+      [u64] request{this.httpGet(job.url, headers)}
       if(request != 0u64) {
         this.trackRequest(request, job.kind, job.key)
         this.jobs.flying = this.jobs.flying + 1
@@ -1844,7 +1908,7 @@ Lur() {
   }
 
   // Asks the Plex server for the tracks of library `shelf` from `start` on.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexAskPage([i32] shelf, [i32] start, [i32] tries) {
     [String] key{plex_library_page_key(this.plexRun, shelf, start, tries)}
     [String] url{plex_library_page_url(this.plexUrl, shelf, start, this.plexSorted, page_size())}
@@ -1857,7 +1921,7 @@ Lur() {
   }
 
   // Asks a server for the tracks of playlist `id` (Lur's id of it) from `start` on.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   askPlaylistPage([StringView] id, [i32] start) {
     [i32] at{this.playlistIndex(id)}
     if(at < 0) {
@@ -2027,7 +2091,7 @@ Lur() {
 
   // A page of a server playlist's tracks: `parts` is the answer's key, the reading, where the page starts, and
   // Lur's id of the playlist.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   playlistPage([SourceKind] source, [StringView] parts, [bool] ok, [String] body) {
     [i32] start{part_number(parts, 1)}
     [String] id{parts.splitPart(stringFrom("|").view(), 2).toOwned()}
@@ -2075,7 +2139,7 @@ Lur() {
   }
 
   // Asks the Jellyfin server for the user's tracks from `start` on.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   jellyfinAskPage([i32] start, [i32] tries) {
     [String] key{jellyfin_library_page_key(this.jellyfinRun, start, tries)}
     [String] url{jellyfin_library_page_url(this.jellyfinUrl, this.jellyfinUser, start, page_size())}
@@ -2217,9 +2281,9 @@ Lur() {
       if(name >= 0) {
         this.sources[1].server = doc.text(name).toOwned()
       }
-      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/library/sections"), this.plexHeaders()),
+      this.trackRequest(this.httpGet(own(this.plexUrl) + stringFrom("/library/sections"), this.plexHeaders()),
                         RequestKind.plexSections, String{})
-      this.trackRequest(http_get(own(this.plexUrl) + stringFrom("/playlists?playlistType=audio"), this.plexHeaders()),
+      this.trackRequest(this.httpGet(own(this.plexUrl) + stringFrom("/playlists?playlistType=audio"), this.plexHeaders()),
                         RequestKind.plexPlaylists, String{})
     }
     if(kind == RequestKind.plexSections) {
@@ -2271,7 +2335,7 @@ Lur() {
   }
 
   // Asks how many tracks library `shelf` of the Plex server holds, without reading them.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexAskCount([i32] shelf) {
     [String] key{plex_shelf_count_key(this.plexRun, shelf)}
     [String] url{plex_shelf_count_url(this.plexUrl, shelf)}
@@ -2366,7 +2430,7 @@ Lur() {
     this.entries = kept
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   loadServerPlaylist([i32] index) {
     [String] id{this.playlists[index].id}
     this.askPlaylistPage(id.view(), 0)
@@ -2388,7 +2452,7 @@ Lur() {
     this.jellyfinAsked = 0
     this.jellyfinTotal = 0
     this.jellyfinAskPage(0, 0)
-    this.trackRequest(http_get(lists, this.jellyfinHeaders()), RequestKind.jellyfinPlaylists, String{})
+    this.trackRequest(this.httpGet(lists, this.jellyfinHeaders()), RequestKind.jellyfinPlaylists, String{})
   }
 
   [mut effects(heap_alloc, channel)]
@@ -2396,7 +2460,7 @@ Lur() {
     if(!ok) {
       // An API key belongs to no user, so the server cannot say who "me" is: ask who there is instead.
       if(kind == RequestKind.jellyfinMe && status != 0 && status != 401 && status != 403) {
-        this.trackRequest(http_get(own(this.jellyfinUrl) + stringFrom("/Users"), this.jellyfinHeaders()),
+        this.trackRequest(this.httpGet(own(this.jellyfinUrl) + stringFrom("/Users"), this.jellyfinHeaders()),
                           RequestKind.jellyfinUsers, String{})
         return()
       }
@@ -2657,7 +2721,7 @@ Lur() {
 
   // --- The loop -----------------------------------------------------------------------------------------------
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   start([u64] window) {
     this.window = window
     this.paint = Painter{[canvas] canvas_in(window, true)}
@@ -2827,18 +2891,17 @@ Lur() {
     if(kind == UiEventKind.mediaDone && event.widget == this.scan) {
       this.scanDone()
     }
-    if(kind == UiEventKind.http) {
-      this.httpDone(event.widget, event.command, ui_event_text())
-    }
     if(kind == UiEventKind.wake) {
       this.drainArtResults()
       this.drainIndexResults()
+      this.drainHttpResults()
     }
     if(kind == UiEventKind.other) {
       this.settingsEvent(event)
     }
     this.drainArtResults()
     this.drainIndexResults()
+    this.drainHttpResults()
     if(this.settings.requested) {
       this.settings.requested = false
       this.openSettings()
@@ -2848,7 +2911,7 @@ Lur() {
     return(true)
   }
 
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   runCommand([i32] rawCommand) {
     [CommandId] command{command_id_of_code(rawCommand)}
     if(command == CommandId.openSettings) {
@@ -2942,7 +3005,7 @@ Lur() {
   }
 
   // Asks for the albums (kind 9) or the artists (8) of library `shelf` from `start` on.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexAskGenres([i32] shelf, [i32] kind, [i32] start) {
     [String] key{plex_genres_page_key(this.plexRun, shelf, kind, start)}
     [String] url{plex_genres_page_url(this.plexUrl, shelf, kind, start, page_size())}
@@ -2951,7 +3014,7 @@ Lur() {
 
   // A page of a library's albums or artists: their genres are kept, a full page has the next one asked for, and
   // after the last the tracks that are here already take theirs.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexGenrePage([String] key, [bool] ok, [String] body) {
     [StringView] parts{key.view()}
     if(part_number(parts, 0) != this.plexRun || !ok) {
@@ -3028,7 +3091,7 @@ Lur() {
 
   // Tells the server of the track `key`: its state, how far it is and how long,
   // and with a stop whether another track follows.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexTell([String] key, [TimelineState] state, [f64] seconds, [f64] length, [bool] continuing) {
     [String] id{key.view().splitPart(stringFrom(":").view(), 1).toOwned()}
     if(id.count() == 0 || this.plexUrl.count() == 0) {
@@ -3042,13 +3105,13 @@ Lur() {
     if(state == TimelineState.stopped) {
       about = key.view().toOwned()
     }
-    this.trackRequest(http_post(link, headers, String{}), RequestKind.plexTimeline, about)
+    this.trackRequest(this.httpPost(link, headers, String{}), RequestKind.plexTimeline, about)
     this.toldAt = clock_ms()
   }
 
   // Each tick: what plays is compared with what the server was last told, and the server is told of a change at
   // once and of a track that goes on playing every ten seconds.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexReportTick() {
     [mut] key{String{}}
     [TimelineState mut] state{TimelineState.none}
@@ -3111,7 +3174,7 @@ Lur() {
   }
 
   // The server answered a report. After a stop it is asked how often the track has been played now.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexTold([String] about, [i32] status) {
     if(this.tracing) {
       this.note(stringFrom("plex report: status ") + stringFromI32(status))
@@ -3123,7 +3186,7 @@ Lur() {
     [String] id{about.view().splitPart(stringFrom(":").view(), 1).toOwned()}
     if(id.count() > 0) {
       [String] link{plex_metadata_url(this.plexUrl, id)}
-      this.trackRequest(http_get(link, this.plexHeaders()), RequestKind.plexMetadata, about)
+      this.trackRequest(this.httpGet(link, this.plexHeaders()), RequestKind.plexMetadata, about)
     }
   }
 
@@ -3481,7 +3544,7 @@ Lur() {
   }
 
   // Starts a sign-in: asks plex.tv for a code.
-  [mut effects(heap_alloc)]
+  [mut effects(heap_alloc, channel)]
   plexSignIn() {
     this.clearPlexShelves()
     [bool] wasListed{this.plexAuth.phase == PlexSignPhase.choosingServer}
@@ -3490,10 +3553,10 @@ Lur() {
       this.plexAuth.phase = PlexSignPhase.choosingServer
       this.setPlexSign(PlexSignPhase.requestingPin)
     }
-    http_set_timeout(10.0f64)
-    this.trackRequest(http_post(plex_tv_url() + stringFrom("/api/v2/pins?strong=true"), this.plexAuth.tvHeaders(),
-                                String{}), RequestKind.plexSignPin, stringFromI32(this.plexAuth.run))
-    http_set_timeout(30.0f64)
+    this.httpSetTimeout(10.0f64)
+    this.trackRequest(this.httpPost(plex_tv_url() + stringFrom("/api/v2/pins?strong=true"), this.plexAuth.tvHeaders(),
+                                    String{}), RequestKind.plexSignPin, stringFromI32(this.plexAuth.run))
+    this.httpSetTimeout(30.0f64)
     this.ensureTimer()
   }
 
@@ -3536,16 +3599,16 @@ Lur() {
       this.settings.placeField(2)
     }
     // Every address is asked at once, so that one that does not answer costs no time.
-    http_set_timeout(6.0f64)
+    this.httpSetTimeout(6.0f64)
     for([i32 mut] i{0}; i < this.plexAuth.probes.count(); ++i) {
       [String] link{this.plexAuth.probes[i].link}
       [mut] key{stringFromI32(this.plexAuth.run)}
       key.append("|")
       key = key + stringFromI32(i)
-      this.trackRequest(http_get(link + stringFrom("/identity"), stringFrom("Accept: application/json")),
+      this.trackRequest(this.httpGet(link + stringFrom("/identity"), stringFrom("Accept: application/json")),
                         RequestKind.plexSignProbe, key)
     }
-    http_set_timeout(30.0f64)
+    this.httpSetTimeout(30.0f64)
     this.plexProbeSettle(false)
     this.ensureTimer()
   }
@@ -3655,10 +3718,10 @@ Lur() {
       }
       [mut] headers{this.plexAuth.tvHeaders()}
       headers = headers + stringFrom("\nX-Plex-Token: ") + token
-      http_set_timeout(15.0f64)
-      this.trackRequest(http_get(plex_tv_url() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
+      this.httpSetTimeout(15.0f64)
+      this.trackRequest(this.httpGet(plex_tv_url() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
                         RequestKind.plexSignResources, run)
-      http_set_timeout(30.0f64)
+      this.httpSetTimeout(30.0f64)
     }
     if(kind == RequestKind.plexSignResources) {
       [Document] doc{parse(body.view())}
