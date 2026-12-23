@@ -19,13 +19,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 Follows PrimeStruct's strict lexical structured-concurrency philosophy: no escaping tasks, no dynamic spawning inside UI callbacks (no `effects(task)` on `Lur.handle()` / `Lur.draw()`), fixed workers owned by `main()`, bounded channels for backpressure, and deterministic VM tests.
 
-### T17 — Offload cover loading & accent calculation to a `main()`-owned artwork worker
-- **Scope:** Spawn a single lexically-owned artwork worker in `src/main.prime` connected to `Lur` via bounded `artJobs` / `artDone` channels (`trySend` / `tryReceive` + `ps_ui_wake()`). Remove synchronous `load_image` and `media_artwork` calls from `draw()` / `loadCover()` so painting never stalls on disk I/O or decoding. Close `artJobs` and `wait()` the worker cleanly before `ps_ui_quit()`.
-- **Acceptance criteria:**
-  - `Lur.handle()` and `Lur.draw()` do not declare `effects(task)` and perform no synchronous cover disk probing or decoding during a paint pass.
-  - The artwork worker is spawned and joined strictly in `main()` before `ps_ui_quit()`.
-  - Headless artwork/playback scenarios and `appkit` build pass.
-
 ### T18 — Offload library indexing & server JSON parsing to a `main()`-owned indexer worker
 - **Scope:** Spawn a single lexically-owned indexer worker in `src/main.prime` connected via bounded channels that parses Plex/Jellyfin pages and builds `Library` snapshots off the UI thread. Transfer completed snapshots via zero-copy `move` (or immutable `Arc<Library>` once available) and wake the UI event loop with `ps_ui_wake()`. Close the job channel and `wait()` the worker cleanly before `ps_ui_quit()`.
 - **Acceptance criteria:**

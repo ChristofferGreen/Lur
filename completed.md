@@ -18,3 +18,4 @@
 - 2026-12-23 (`39e2293`) — T14: Extract `src/sources/{types,local,plex,jellyfin}.prime` (`InFlightRequest`, `FetchJob`, `PlexShelf`, `JobQueue`; `app.prime` -340 lines)
 - 2026-12-23 (`9b2b820`) — T15: Move `model`/`genre`/`text` to `src/domain/` and `draw`/`ui_types` to `src/ui/`, extract `player_view`, `playlist_view`, `sources_view`, `overlays_view`, and `input` (`app.prime` 7,859 → 3,705 lines)
 - 2026-12-23 (`2b5bf742d`) — T16: Bump `external/PrimeStruct` submodule with `Channel.trySend`/`tryReceive` + `ps_ui_wake()` (`TODO-8018`) and thread-safe `ps_ui_media_artwork`/`image_{load,accent,free}` (`TODO-8020`)
+- 2026-12-23 (`b1fadeb`) — T17: Offload cover loading & accent calculation to `main()`-owned artwork worker (`src/workers/artwork.prime`) over bounded channels + `ps_ui_wake()`
