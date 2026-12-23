@@ -13,12 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T8 — Replace magic state and command integers with typed enums
-- **Scope:** Introduce explicit `[enum]` types (e.g., `CommandId`, `InputFocus`, `SeekStyle`, `SeekBare`, `SeekColor`, `TimelineState`, `RequestKind`) and replace raw `i32` magic numbers across `src/main.prime` and `src/app.prime` (especially menu command IDs `1..15` / `41..64`, `focus`, `seekStyle`, `seekBare`, `seekColor`, `toldState`, and `requestKinds`).
-- **Acceptance criteria:**
-  - Zero colliding or undocumented raw integer codes remain for commands, focus, seek options, timeline state, or request kinds.
-  - `primec --test`, headless scenarios, and `appkit` build all pass.
-
 ### T9 — Extract Plex OAuth sign-in & server probing into `src/sources/plex_auth.prime`
 - **Scope:** Move Plex sign-in state and methods out of `src/app.prime` into `src/sources/plex_auth.prime` with a `PlexSignPhase` enum (`0..5`), a `PlexServerCandidate` struct (replacing parallel vectors `plexServerNames`, `plexServerNotes`, `plexServerTokens`, `plexServerLinks`), and a `PlexAuthState` struct composed onto `Lur`.
 - **Acceptance criteria:**

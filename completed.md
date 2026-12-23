@@ -9,3 +9,4 @@
 - 2026-12-23 (`cf8f1e3`) — T5: Add 6-scenario headless SVG assertion suite (`tests/headless/run_scenarios.py`) and make `cairocffi` import lazy in `tools/make_demo_library.py`
 - 2026-12-23 (`0009859`) — T4: Add 16 `primec --test` unit tests in `tests/unit/` (`genre_test.prime`, `text_test.prime`, `model_test.prime`)
 - 2026-12-23 (`c262b8f`) — T7: Add `tools/check.sh` verification entry point and `.github/workflows/ci.yml` (`--lint=raise` opt-in via `--with-lint` due to pre-existing hang)
+- 2026-12-23 (`eeabaf1`) — T8: Replace magic state/command integers with typed enums (`CommandId`, `InputFocus`, `SeekStyle`, `SeekBare`, `SeekColor`, `TimelineState`, `RequestKind`)
