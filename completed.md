@@ -24,3 +24,4 @@
 - 2026-12-23 (`d7d1e9a`) — T20: Bind `NativeUi.h` via `[extern(abi="c")]` (`src/ffi/native_ui_abi.prime`) with `[thread_safe]`/`[main_thread_only]` annotations and RAII `ManagedWaveform`
 - 2026-12-23 (`74c6573`) — T21: Decouple HTTP transport via `thread_safe` C FFI (`native/lur_http_{curl,fixtures}.c`, `src/ffi/http.prime`) + `main()`-owned HTTP worker (`src/workers/http_worker.prime`)
 - 2026-12-23 (`7230b1e`) — T22: Store Plex/Jellyfin credentials in macOS Keychain via C FFI (`native/lur_keychain_{macos,stub}.c`, `src/ffi/keychain.prime`) with automatic migration and zeroed secret buffers
+- 2026-12-23 (`1748b99`) — T23: Add macOS Now Playing & media-key support (`native/lur_now_playing_{macos.mm,stub.c}`, `src/ffi/now_playing.prime`) pushing commands through a mutex-guarded queue + `ps_ui_wake()`
