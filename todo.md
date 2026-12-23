@@ -13,11 +13,7 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T15 — Split remaining UI views & input handling out of `src/app.prime`
-- **Scope:** Extract remaining view and input sections into `src/ui/` modules (`player_view.prime`, `playlist_view.prime`, `sources_view.prime`, `overlays_view.prime`, `layout.prime`, `input.prime`) and move existing `src/model.prime`, `src/genre.prime`, `src/text.prime`, `src/draw.prime`, `src/ui_types.prime` into their target `domain/` / `ui/` folders.
-- **Acceptance criteria:**
-  - `src/app.prime` is a thin coordinator (~500 lines or less) composing subsystem structs and dispatching events.
-  - `tools/check.sh` passes end-to-end (unit tests, lint, headless scenarios, `appkit` build).
+*(All Phase 3 items complete — see `completed.md`.)*
 
 ## Phase 4: Structured Multithreading (Static-Topology Workers)
 
