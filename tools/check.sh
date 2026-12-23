@@ -2,22 +2,25 @@
 # Runs Lur's verification pipeline across unit tests, optional lint, integration tests, headless scenarios, and (on
 # macOS) the AppKit build.
 #
-#   tools/check.sh [--with-lint]   (PRIMESTRUCT=path/to/PrimeStruct, PRIMESTRUCT_BUILD=path/to/build-release)
+#   tools/check.sh [--no-lint|--with-lint]   (PRIMESTRUCT=path/to/PrimeStruct, PRIMESTRUCT_BUILD=path/to/build-release)
 set -e
 
-WITH_LINT=0
+WITH_LINT=1
 for arg in "$@"; do
   case "$arg" in
     --with-lint)
       WITH_LINT=1
       ;;
+    --no-lint)
+      WITH_LINT=0
+      ;;
     -h|--help)
-      echo "usage: tools/check.sh [--with-lint]"
+      echo "usage: tools/check.sh [--no-lint|--with-lint]"
       exit 0
       ;;
     *)
       echo "unknown option: $arg" >&2
-      echo "usage: tools/check.sh [--with-lint]" >&2
+      echo "usage: tools/check.sh [--no-lint|--with-lint]" >&2
       exit 1
       ;;
   esac
@@ -47,7 +50,7 @@ if [ "$WITH_LINT" -eq 1 ]; then
   "$BUILD/primec" --lint=raise src/main.prime
   echo "Stage 2 passed."
 else
-  echo "Skipping lint (pass --with-lint to enable; primec --lint=raise currently hangs/times out in this PrimeStruct build)."
+  echo "Skipping lint (--no-lint passed)."
 fi
 
 echo "=== Stage 3: Integration tests (unittest) ==="

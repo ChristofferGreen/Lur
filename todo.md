@@ -25,6 +25,4 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 6: Final Modularization & Compiler Integration
 
-- [ ] **T25** — Bump `external/PrimeStruct` submodule pointer, enable Stage 2 `--lint=raise` by default in `tools/check.sh`, and reinstall `~/Applications/Lur.app`.
-  - Depends on: fast `--lint=raise` in PrimeStruct.
-  - Acceptance: `external/PrimeStruct/build-release/primec --lint=raise src/main.prime` completes cleanly; `./tools/check.sh` passes with Stage 2 lint enabled; `./tools/install.sh` installs the updated app cleanly.
+*(All Phase 6 items complete — see `completed.md`.)*
