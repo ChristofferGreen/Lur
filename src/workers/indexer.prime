@@ -3,6 +3,7 @@
 
 import /std/collections/*
 import /std/sync/*
+import<"../ffi/native_ui_abi.prime">
 
 [struct]
 IndexJob() {
@@ -62,7 +63,7 @@ run_index_worker([Channel<IndexJob>] jobs, [Channel<IndexResult>] done) {
       some(job) {
         [IndexResult] result{index_build_library(job)}
         done.trySend(result)
-        ps_ui_wake()
+        ffi_ui_wake()
       }
     }
   }

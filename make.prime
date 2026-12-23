@@ -30,12 +30,12 @@ build([Build mut] b) {
   if(!extra.equalsText("")) {
     cc.linkArg(extra.view())
   }
+  [String mut] includeArg{stringFrom("-I")}
+  includeArg = includeArg + primestruct
+  includeArg.append("/runtime/ui/include")
+  cc.linkArg(includeArg.view())
   [bool] headless{backend.equalsText("headless")}
   if(headless) {
-    [String mut] includeArg{stringFrom("-I")}
-    includeArg = includeArg + primestruct
-    includeArg.append("/runtime/ui/include")
-    cc.linkArg(includeArg.view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_headless_lib.a").view())
     cc.linkArg(library_path(buildDir, "libprimec_ui_highlight_lib.a").view())
     b.executable("headless/lur", cc, "src/main.prime")

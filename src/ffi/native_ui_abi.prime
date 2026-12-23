@@ -1,0 +1,117 @@
+// Checked C-ABI bindings for PrimeStruct's native UI headers (NativeUi.h, NativeUiCanvas.h, NativeUiMedia.h).
+// Declared inside named namespaces so they do not collide with /std/ui/native/* or /std/ui/canvas/* [host] symbols,
+// while optexe emits #include + extern "C" signature checks against the real headers.
+
+import /std/ffi/*
+import /std/text/*
+import /std/text/view/*
+
+[namespace extern(abi="c", header="primec/ui/NativeUi.h")]
+native_ui_abi {
+  // Safe to call from any thread (including worker tasks).
+  [extern(symbol="ps_ui_wake") thread_safe trusted effects(none) return<void>]
+  wake() {}
+}
+
+// NativeUi.h includes NativeUiCanvas.h and NativeUiMedia.h inside its extern "C" block.
+[namespace extern(abi="c", header="primec/ui/NativeUi.h")]
+native_ui_canvas_abi {
+  // Image loading, accent calculation, and freeing are safe on worker tasks.
+  [extern(symbol="ps_ui_image_load") thread_safe trusted effects(none) return<u64>]
+  image_load([c_str] path) {}
+
+  [extern(symbol="ps_ui_image_accent") thread_safe trusted effects(none) return<u64>]
+  image_accent([u64] image) {}
+
+  [extern(symbol="ps_ui_image_free") thread_safe trusted effects(none) return<bool>]
+  image_free([u64] image) {}
+}
+
+[namespace extern(abi="c", header="primec/ui/NativeUi.h")]
+native_ui_media_abi {
+  // Embedded artwork extraction is safe on worker tasks.
+  [extern(symbol="ps_ui_media_artwork") thread_safe trusted effects(none) return<bool>]
+  media_artwork([c_str] path, [c_str] imagePath) {}
+
+  // Waveform handles are created, read, and freed exclusively on the main UI thread.
+  [extern(symbol="ps_ui_waveform_create") main_thread_only trusted effects(none) return<u64>]
+  waveform_create([c_str] location, [i32] buckets) {}
+
+  [extern(symbol="ps_ui_waveform_value") main_thread_only trusted effects(none) return<f64>]
+  waveform_value([u64] waveform, [i32] index) {}
+
+  [extern(symbol="ps_ui_waveform_free") main_thread_only trusted effects(none) return<bool>]
+  waveform_free([u64] waveform) {}
+}
+
+// Safe facade helpers over the checked C-ABI bindings.
+
+[public void effects(none)]
+ffi_ui_wake() {
+  /native_ui_abi/wake()
+}
+
+[public unsafe u64 effects(none)]
+ffi_image_load([String] path) {
+  return(/native_ui_canvas_abi/image_load(path.view()))
+}
+
+[public u64 effects(none)]
+ffi_image_accent([u64] image) {
+  return(/native_ui_canvas_abi/image_accent(image))
+}
+
+[public bool effects(none)]
+ffi_image_free([u64] image) {
+  if(image == 0u64) {
+    return(false)
+  }
+  return(/native_ui_canvas_abi/image_free(image))
+}
+
+[public unsafe bool effects(none)]
+ffi_media_artwork([String] path, [String] imagePath) {
+  return(/native_ui_media_abi/media_artwork(path.view(), imagePath.view()))
+}
+
+// RAII handle for a main-thread-only waveform reading job.
+// Automatically calls ps_ui_waveform_free on destruction or reset when handle != 0.
+[public struct]
+ManagedWaveform() {
+  [public u64 mut] handle{0}
+  [public i32 mut] buckets{0}
+
+  [public unsafe mut effects(none)]
+  start([String] location, [i32] buckets) {
+    this.reset()
+    this.handle = /native_ui_media_abi/waveform_create(location.view(), buckets)
+    this.buckets = buckets
+  }
+
+  [public i32 effects(none)]
+  count() {
+    return(this.buckets)
+  }
+
+  [public f64 effects(none)]
+  value([i32] index) {
+    if(this.handle == 0u64) {
+      return(0.0f64)
+    }
+    return(/native_ui_media_abi/waveform_value(this.handle, index))
+  }
+
+  [public mut effects(none)]
+  reset() {
+    if(this.handle != 0u64) {
+      /native_ui_media_abi/waveform_free(this.handle)
+      this.handle = 0u64
+      this.buckets = 0
+    }
+  }
+
+  [public mut effects(none)]
+  Destroy() {
+    this.reset()
+  }
+}

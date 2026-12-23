@@ -195,7 +195,7 @@ Lur() {
   [f64 mut] dragFromY{0.0f64}
   [String mut] flash{String{}}
   [f64 mut] flashUntil{0.0f64}
-  [Waveform mut] waveform{Waveform{}}
+  [ManagedWaveform mut] waveform{ManagedWaveform{}}
   [bool mut] waveformReady{false}
   [vector<f64> mut] wave{vector<f64>()}
   [String mut] dataFolder{String{}}
@@ -611,15 +611,12 @@ Lur() {
 
   [mut effects(heap_alloc)]
   loadWaveform() {
-    if(this.waveform.handle != 0) {
-      this.waveform.free()
-    }
     this.waveformReady = false
     // No outline until the track's own is read; a track that cannot be read (a stream) never gets one.
     this.wave = vector<f64>()
     // Only a file is read: a server's stream is known to have none before it is asked for.
     this.seekBar.waveNone = this.library.tracks[this.current].source != SourceKind.local
-    this.waveform = read_waveform(this.library.tracks[this.current].location, wave_bars())
+    this.waveform.start(this.library.tracks[this.current].location, wave_bars())
   }
 
   [mut effects(heap_alloc)]

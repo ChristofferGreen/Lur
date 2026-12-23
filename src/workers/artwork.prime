@@ -4,8 +4,6 @@
 import /std/sync/*
 import /std/text/*
 import /std/text/view/*
-import /std/ui/native/*
-import /std/ui/canvas/*
 
 [struct]
 ArtJob() {
@@ -35,10 +33,10 @@ art_load_cover([ArtJob] job) {
   result.albumKey = job.albumKey
   result.generation = job.generation
   if(job.isRemote) {
-    [Image] cached{load_image(job.cachePath)}
-    if(cached.loaded()) {
-      result.imageHandle = cached.handle
-      result.accent = cached.accent()
+    [u64] cached{ffi_image_load(job.cachePath)}
+    if(cached != 0u64) {
+      result.imageHandle = cached
+      result.accent = ffi_image_accent(cached)
       return(result)
     }
     if(!job.cacheOnly) {
@@ -46,32 +44,32 @@ art_load_cover([ArtJob] job) {
     }
     return(result)
   }
-  [mut] image{load_image(job.artLocation)}
-  if(!image.loaded() && job.artLocation.count() > 0) {
+  [u64 mut] image{ffi_image_load(job.artLocation)}
+  if(image == 0u64 && job.artLocation.count() > 0) {
     [StringView] full{job.artLocation.view()}
     [i32] slash{full.lastIndexOf(stringFrom("/").view())}
     if(slash >= 0) {
       [String] folder{full.slice(0, slash + 1).toOwned()}
-      image = load_image(folder + stringFrom("cover.jpg"))
-      if(!image.loaded()) {
-        image = load_image(folder + stringFrom("folder.jpg"))
+      image = ffi_image_load(folder + stringFrom("cover.jpg"))
+      if(image == 0u64) {
+        image = ffi_image_load(folder + stringFrom("folder.jpg"))
       }
-      if(!image.loaded()) {
-        image = load_image(folder + stringFrom("Folder.jpg"))
+      if(image == 0u64) {
+        image = ffi_image_load(folder + stringFrom("Folder.jpg"))
       }
-      if(!image.loaded()) {
-        image = load_image(folder + stringFrom("front.jpg"))
+      if(image == 0u64) {
+        image = ffi_image_load(folder + stringFrom("front.jpg"))
       }
     }
   }
-  if(!image.loaded() && job.firstTrackLocation.count() > 0 && job.cachePath.count() > 0) {
-    if(media_artwork(job.firstTrackLocation, job.cachePath)) {
-      image = load_image(job.cachePath)
+  if(image == 0u64 && job.firstTrackLocation.count() > 0 && job.cachePath.count() > 0) {
+    if(ffi_media_artwork(job.firstTrackLocation, job.cachePath)) {
+      image = ffi_image_load(job.cachePath)
     }
   }
-  if(image.loaded()) {
-    result.imageHandle = image.handle
-    result.accent = image.accent()
+  if(image != 0u64) {
+    result.imageHandle = image
+    result.accent = ffi_image_accent(image)
   }
   return(result)
 }
@@ -90,12 +88,9 @@ run_art_worker([Channel<ArtJob>] jobs, [Channel<ArtResult>] done) {
         [ArtResult] result{art_load_cover(job)}
         [u64] imageHandle{result.imageHandle}
         if(!done.trySend(result)) {
-          if(imageHandle != 0u64) {
-            [Image] img{[handle] imageHandle}
-            img.free()
-          }
+          ffi_image_free(imageHandle)
         }
-        ps_ui_wake()
+        ffi_ui_wake()
       }
     }
   }
