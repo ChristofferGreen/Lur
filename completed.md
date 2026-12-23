@@ -20,3 +20,4 @@
 - 2026-12-23 (`2b5bf742d`) — T16: Bump `external/PrimeStruct` submodule with `Channel.trySend`/`tryReceive` + `ps_ui_wake()` (`TODO-8018`) and thread-safe `ps_ui_media_artwork`/`image_{load,accent,free}` (`TODO-8020`)
 - 2026-12-23 (`b1fadeb`) — T17: Offload cover loading & accent calculation to `main()`-owned artwork worker (`src/workers/artwork.prime`) over bounded channels + `ps_ui_wake()`
 - 2026-12-23 (`af0c5f6`) — T18: Offload `Library.index()` to `main()`-owned indexer worker (`src/workers/indexer.prime`) with `stagingLibrary` snapshot swap + `ps_ui_wake()`
+- 2026-12-23 (`dc98cb9`) — T19: Add deterministic concurrent VM tests (`tests/unit/workers_test.prime`) verified across `PRIMESTRUCT_VM_SCHEDULE_SEED=1,2,3,7,42`

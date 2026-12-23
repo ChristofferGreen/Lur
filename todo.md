@@ -17,13 +17,7 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 4: Structured Multithreading (Static-Topology Workers)
 
-Follows PrimeStruct's strict lexical structured-concurrency philosophy: no escaping tasks, no dynamic spawning inside UI callbacks (no `effects(task)` on `Lur.handle()` / `Lur.draw()`), fixed workers owned by `main()`, bounded channels for backpressure, and deterministic VM tests.
-
-### T19 — Add deterministic concurrent VM tests for worker protocols
-- **Scope:** Add `tests/unit/workers_test.prime` exercising the artwork and indexer worker channel protocols on the PrimeStruct VM across multiple `--vm-schedule-seed` values. Verify bounded-channel backpressure, stale-generation dropping (e.g., superseded album/library requests), clean termination on channel close, and freedom from deadlocks.
-- **Acceptance criteria:**
-  - `tests/unit/workers_test.prime` passes deterministically under multiple `--vm-schedule-seed` values via `primec --test` / VM runner.
-  - Tests cover full-channel backpressure, stale job discarding, and clean shutdown on `close()`.
+*(All Phase 4 items complete — see `completed.md`.)*
 
 ## Phase 5: C/C++ FFI Integration (OS Capabilities at the Edges)
 
