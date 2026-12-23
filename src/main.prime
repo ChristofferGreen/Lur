@@ -15,6 +15,7 @@ import /std/sync/*
 import<"./ffi/native_ui_abi.prime">
 import<"./ffi/http.prime">
 import<"./ffi/keychain.prime">
+import<"./ffi/now_playing.prime">
 import<"./domain/model.prime">
 import<"./workers/artwork.prime">
 import<"./workers/indexer.prime">
@@ -98,6 +99,7 @@ main() {
   if(!ps_ui_init("Lur")) {
     return(1)
   }
+  now_playing_init()
   build_menus()
   [u64] window{ps_ui_window_create("Lur", 550, 900)}
   ps_ui_window_set_autosave_name(window, "Lur")
@@ -146,6 +148,7 @@ main() {
       }
     }
   }
+  now_playing_shutdown()
   ps_ui_quit()
   return(0)
 }

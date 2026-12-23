@@ -1,0 +1,96 @@
+// Checked C-ABI bindings for macOS Now Playing & media-key support (native/lur_now_playing.h).
+// Linked against native/lur_now_playing_macos.mm (appkit) or native/lur_now_playing_stub.c (headless).
+
+import /std/ffi/*
+import /std/text/*
+import /std/text/view/*
+
+[namespace extern(abi="c", header="lur_now_playing.h")]
+lur_now_playing_abi {
+  [extern(symbol="lur_now_playing_init") main_thread_only trusted effects(ffi) return<void>]
+  np_init() {}
+
+  [extern(symbol="lur_now_playing_update") main_thread_only trusted effects(ffi) return<void>]
+  update([c_str] title, [c_str] artist, [c_str] album, [f64] duration, [f64] elapsed, [i32] playing) {}
+
+  [extern(symbol="lur_now_playing_clear") main_thread_only trusted effects(ffi) return<void>]
+  clear() {}
+
+  [extern(symbol="lur_now_playing_poll_cmd") main_thread_only trusted effects(ffi) return<i32>]
+  poll_cmd() {}
+
+  [extern(symbol="lur_now_playing_poll_seek") main_thread_only trusted effects(ffi) return<f64>]
+  poll_seek() {}
+
+  [extern(symbol="lur_now_playing_shutdown") main_thread_only trusted effects(ffi) return<void>]
+  shutdown() {}
+}
+
+[enum]
+MediaKeyCommand {
+  none
+  play
+  pause
+  toggle
+  next
+  previous
+  seek
+}
+
+[public MediaKeyCommand effects(none)]
+media_key_command_of_code([i32] code) {
+  [MediaKeyCommand mut] cmd{MediaKeyCommand.none}
+  if(code == 1i32) {
+    cmd = MediaKeyCommand.play
+  }
+  if(code == 2i32) {
+    cmd = MediaKeyCommand.pause
+  }
+  if(code == 3i32) {
+    cmd = MediaKeyCommand.toggle
+  }
+  if(code == 4i32) {
+    cmd = MediaKeyCommand.next
+  }
+  if(code == 5i32) {
+    cmd = MediaKeyCommand.previous
+  }
+  if(code == 6i32) {
+    cmd = MediaKeyCommand.seek
+  }
+  return(cmd)
+}
+
+[public void effects(ffi)]
+now_playing_init() {
+  /lur_now_playing_abi/np_init()
+}
+
+[public unsafe void effects(ffi)]
+now_playing_update([String] title, [String] artist, [String] album, [f64] duration, [f64] elapsed, [bool] playing) {
+  [i32 mut] flag{0i32}
+  if(playing) {
+    flag = 1i32
+  }
+  /lur_now_playing_abi/update(title.view(), artist.view(), album.view(), duration, elapsed, flag)
+}
+
+[public void effects(ffi)]
+now_playing_clear() {
+  /lur_now_playing_abi/clear()
+}
+
+[public MediaKeyCommand effects(ffi)]
+now_playing_poll_cmd() {
+  return(media_key_command_of_code(/lur_now_playing_abi/poll_cmd()))
+}
+
+[public f64 effects(ffi)]
+now_playing_poll_seek() {
+  return(/lur_now_playing_abi/poll_seek())
+}
+
+[public void effects(ffi)]
+now_playing_shutdown() {
+  /lur_now_playing_abi/shutdown()
+}

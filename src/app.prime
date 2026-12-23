@@ -256,6 +256,12 @@ Lur() {
   [Channel<HttpResult> mut] httpResults{Channel<HttpResult>{[capacity] 1i32}}
   [u64 mut] nextHttpId{1}
   [i32 mut] httpTimeoutMs{30000}
+  // Last state pushed to macOS MPNowPlayingInfoCenter (avoid spamming every frame/tick).
+  [i32 mut] npTrack{-1}
+  [i32 mut] npSerial{-1}
+  [bool mut] npPlaying{false}
+  [bool mut] npActive{false}
+  [bool mut] npDirty{false}
 
   // --- Lookups ------------------------------------------------------------------------------------------------
 
@@ -580,9 +586,11 @@ Lur() {
   seekTo([f64] seconds) {
     if(this.playback == PlaybackState.idle && this.current >= 0) {
       this.resumeSeconds = seconds
+      this.npDirty = true
       return()
     }
     this.audio.seek(seconds)
+    this.npDirty = true
   }
 
   [mut effects(heap_alloc, channel)]
@@ -937,6 +945,72 @@ Lur() {
   [mut effects(heap_alloc, channel)]
   loadCover([i32] album) {
     player_load_cover(this, album)
+  }
+
+  [mut effects(heap_alloc, channel, ffi)]
+  drainNowPlayingCommands() {
+    [MediaKeyCommand mut] cmd{now_playing_poll_cmd()}
+    while(cmd != MediaKeyCommand.none) {
+      if(cmd == MediaKeyCommand.play) {
+        this.playPressed()
+      }
+      if(cmd == MediaKeyCommand.pause) {
+        if(this.isPlaying()) {
+          this.pausePressed()
+        }
+      }
+      if(cmd == MediaKeyCommand.toggle) {
+        if(this.isPlaying()) {
+          this.pausePressed()
+        } else {
+          this.playPressed()
+        }
+      }
+      if(cmd == MediaKeyCommand.next) {
+        this.nextPressed()
+      }
+      if(cmd == MediaKeyCommand.previous) {
+        this.previousPressed()
+      }
+      if(cmd == MediaKeyCommand.seek) {
+        this.seekTo(now_playing_poll_seek())
+      }
+      cmd = now_playing_poll_cmd()
+    }
+  }
+
+  [mut effects(heap_alloc, ffi)]
+  syncNowPlaying() {
+    [bool] hasTrack{this.current >= 0 && this.current < this.library.tracks.count()}
+    [bool] active{hasTrack && this.playback != PlaybackState.idle && this.playback != PlaybackState.ended &&
+                  this.playback != PlaybackState.failed && !this.halted}
+    if(!active) {
+      if(this.npActive) {
+        now_playing_clear()
+        this.npActive = false
+        this.npTrack = -1
+        this.npSerial = -1
+        this.npPlaying = false
+        this.npDirty = false
+      }
+      return()
+    }
+    [bool] playing{this.isPlaying()}
+    if(this.npActive && !this.npDirty && this.npTrack == this.current && this.npSerial == this.startSerial &&
+       this.npPlaying == playing) {
+      return()
+    }
+    [Track] track{this.library.tracks[this.current]}
+    [mut] elapsed{this.elapsed()}
+    if(elapsed < 0.0f64) {
+      elapsed = 0.0f64
+    }
+    now_playing_update(track.title, track.artist, track.album, track.duration, elapsed, playing)
+    this.npActive = true
+    this.npTrack = this.current
+    this.npSerial = this.startSerial
+    this.npPlaying = playing
+    this.npDirty = false
   }
 
   [mut effects(heap_alloc, channel)]
@@ -2901,6 +2975,7 @@ Lur() {
           // Where the last run left the track, in case the player was not ready to move there when it opened.
           if(this.audio.position() < this.pendingSeek - 2.0f64) {
             this.audio.seek(this.pendingSeek)
+            this.npDirty = true
           }
           this.pendingSeek = 0.0f64
         }
@@ -2932,6 +3007,7 @@ Lur() {
       this.drainArtResults()
       this.drainIndexResults()
       this.drainHttpResults()
+      this.drainNowPlayingCommands()
     }
     if(kind == UiEventKind.other) {
       this.settingsEvent(event)
@@ -2939,6 +3015,8 @@ Lur() {
     this.drainArtResults()
     this.drainIndexResults()
     this.drainHttpResults()
+    this.drainNowPlayingCommands()
+    this.syncNowPlaying()
     if(this.settings.requested) {
       this.settings.requested = false
       this.openSettings()
