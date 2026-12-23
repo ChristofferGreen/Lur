@@ -1,0 +1,662 @@
+// Paged library loading for Plex and Jellyfin servers.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+// Puts a question to a server in line: `kind` says which answer it is, `key` what it is about.
+[effects(heap_alloc, channel)]
+app_library_paging_enqueue([Lur mut] app, [RequestKind] kind, [String copy] key, [String copy] url) {
+  app.jobs.enqueue(kind, key, url)
+  app_library_paging_pumpJobs(app)
+}
+
+[effects(heap_alloc, channel)]
+app_library_paging_pumpJobs([Lur mut] app) {
+  while(app.jobs.flying < 2 && app.jobs.hasNext()) {
+    [FetchJob] job{app.jobs.popNext()}
+    [mut] headers{app_network_jellyfinHeaders(app)}
+    if(request_kind_uses_plex_headers(job.kind)) {
+      headers = app_network_plexHeaders(app)
+    }
+    [u64] request{app_network_httpGet(app, job.url, headers)}
+    if(request != 0u64) {
+      app_network_trackRequest(app, request, job.kind, job.key)
+      app.jobs.flying = app.jobs.flying + 1
+    }
+  }
+}
+
+// Ends the reading of source `s` that is under way: its waiting questions leave the line, and the answers still
+// to come are to an earlier reading.
+[effects(heap_alloc)]
+app_library_paging_endReading([Lur mut] app, [i32] s) {
+  if(s == 1) {
+    app.plexRun = app.plexRun + 1
+    app.plexPagesLeft = 0
+  }
+  if(s == 2) {
+    app.jellyfinRun = app.jellyfinRun + 1
+    app.jellyfinPagesLeft = 0
+  }
+  if(s == 0) {
+    return()
+  }
+  app.jobs.clearForSource(s)
+}
+
+// Asks the Plex server for the tracks of library `shelf` from `start` on.
+[effects(heap_alloc, channel)]
+app_library_paging_plexAskPage([Lur mut] app, [i32] shelf, [i32] start, [i32] tries) {
+  [String] key{plex_library_page_key(app.plexRun, shelf, start, tries)}
+  [String] url{plex_library_page_url(app.plexUrl, shelf, start, app.plexSorted, page_size())}
+  [i32] at{app_library_paging_plexShelfAt(app, shelf)}
+  if(at >= 0 && start + page_size() > app.plexShelves[at].asked) {
+    app.plexShelves[at].asked = start + page_size()
+  }
+  app.plexPagesLeft = app.plexPagesLeft + 1
+  app_library_paging_enqueue(app, RequestKind.plexLibraryPage, key, url)
+}
+
+// Asks a server for the tracks of playlist `id` (Lur's id of it) from `start` on.
+[effects(heap_alloc, channel)]
+app_library_paging_askPlaylistPage([Lur mut] app, [StringView] id, [i32] start) {
+  [i32] at{app_playlists_playlistIndex(app, id)}
+  if(at < 0) {
+    return()
+  }
+  [Playlist] playlist{app.playlists[at]}
+  if(playlist.source == SourceKind.plex) {
+    [String] key{plex_playlist_page_key(app.plexRun, start, id)}
+    [String] url{plex_playlist_page_url(app.plexUrl, playlist.remoteId, start, page_size())}
+    app_library_paging_enqueue(app, RequestKind.plexPlaylistPage, key, url)
+  }
+  if(playlist.source == SourceKind.jellyfin && app.jellyfinUser.count() > 0) {
+    [String] key{jellyfin_playlist_page_key(app.jellyfinRun, start, id)}
+    [String] url{jellyfin_playlist_page_url(app.jellyfinUrl, playlist.remoteId, app.jellyfinUser, start,
+                                          page_size())}
+    app_library_paging_enqueue(app, RequestKind.jellyfinPlaylistPage, key, url)
+  }
+}
+
+// Where library `shelf` is among the Plex server's, -1 for none.
+[i32 effects(none)]
+app_library_paging_plexShelfAt([Lur] app, [i32] shelf) {
+  return(plex_shelf_at(app.plexShelves, shelf))
+}
+
+// How many tracks of the Plex libraries in use are read, and how many there are (0 while that is unknown).
+[i32 effects(none)]
+app_library_paging_plexLoadedCount([Lur] app) {
+  return(plex_shelves_loaded(app.plexShelves))
+}
+
+[i32 effects(none)]
+app_library_paging_plexTotalCount([Lur] app) {
+  return(plex_shelves_total(app.plexShelves))
+}
+
+// After a page of Plex tracks: the source is there as soon as it has something to show, the albums are built
+// again each time the tracks have doubled, and once more when the last page is in.
+[effects(heap_alloc, channel)]
+app_library_paging_plexProgress([Lur mut] app) {
+  [i32] loaded{app_library_paging_plexLoadedCount(app)}
+  if(app.plexPagesLeft <= 0) {
+    app.sources[1].status = SourceStatus.connected
+    app.sources[1].loading = false
+    app_network_reindex(app)
+    if(app.tracing) {
+      [i32 mut] albums{0}
+      if(app.sourceAlbums.count() > 1) {
+        albums = app.sourceAlbums[1]
+      }
+      app_network_note(app, stringFrom("plex library read: ") + stringFromI32(loaded) + stringFrom(" tracks, ") +
+                stringFromI32(albums) + stringFrom(" albums"))
+    }
+    return()
+  }
+  app.sources[1].loading = true
+  if(loaded >= app.plexIndexAt) {
+    app.sources[1].status = SourceStatus.connected
+    app.plexIndexAt = loaded * 2
+    app_network_reindex(app)
+  }
+}
+
+// An answer to a page of the Plex library, to a page of a playlist, or to how much a library that is
+// left out holds.
+[effects(heap_alloc, channel)]
+app_library_paging_plexPage([Lur mut] app, [RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  [StringView] parts{key.view()}
+  if(part_number(parts, 0) != app.plexRun) {
+    return()
+  }
+  if(kind == RequestKind.plexPlaylistPage) {
+    app_library_paging_playlistPage(app, SourceKind.plex, parts, ok, body)
+    return()
+  }
+  [i32] shelf{part_number(parts, 1)}
+  [i32] at{app_library_paging_plexShelfAt(app, shelf)}
+  if(kind == RequestKind.plexShelfCount) {
+    if(ok && at >= 0) {
+      [Document] counted{parse(body.view())}
+      [i32] holder{counted.get(counted.root(), stringFrom("MediaContainer").view())}
+      app.plexShelves[at].total = counted.asI32Or(counted.get(holder, stringFrom("totalSize").view()), -1)
+      app_network_settingsLaidOut(app)
+    }
+    return()
+  }
+  [i32] start{part_number(parts, 2)}
+  [i32] tries{part_number(parts, 3)}
+  app.plexPagesLeft = app.plexPagesLeft - 1
+  if(at < 0 || app.plexShelves[at].on == 0) {
+    // Left out while it was being read.
+    app_library_paging_plexProgress(app)
+    return()
+  }
+  if(!ok) {
+    if(app.plexSorted && start == 0 && status >= 400 && status != 401 && status != 403) {
+      // A server that does not know the sorting: its own order then.
+      app.plexSorted = false
+      app_network_note(app, stringFrom("plex: sorted reading refused, status ") + stringFromI32(status))
+      app_library_paging_plexAskPage(app, shelf, start, tries)
+      return()
+    }
+    if(tries < 2 && status != 401 && status != 403) {
+      app_library_paging_plexAskPage(app, shelf, start, tries + 1)
+    } else {
+      app_library_paging_sourceFailed(app, 1, status)
+      app_network_reindex(app)
+    }
+    return()
+  }
+  [Document] doc{parse(body.view())}
+  [i32] container{doc.get(doc.root(), stringFrom("MediaContainer").view())}
+  if(!doc.parsed() || container < 0) {
+    app_library_paging_sourceFailed(app, 1, -1)
+    app_network_reindex(app)
+    return()
+  }
+  [i32] items{doc.get(container, stringFrom("Metadata").view())}
+  [mut] node{doc.firstChild(items)}
+  [mut] count{0}
+  [i32] before{app.stagingLibrary.tracks.count()}
+  while(node >= 0) {
+    [mut] track{app_library_paging_plexTrack(app, doc, node)}
+    track.shelf = shelf
+    app.stagingLibrary.addTrack(track)
+    count = count + 1
+    node = doc.nextSibling(node)
+  }
+  [i32] added{app.stagingLibrary.tracks.count() - before}
+  [i32] said{doc.asI32Or(doc.get(container, stringFrom("totalSize").view()), -1)}
+  if(app.tracing) {
+    [mut] line{stringFrom("plex page: library ")}
+    line = line + stringFromI32(shelf)
+    line.append(", from ")
+    line = line + stringFromI32(start)
+    line.append(": ")
+    line = line + stringFromI32(count)
+    line.append(" tracks (")
+    line = line + stringFromI32(added)
+    line.append(" new), server total ")
+    line = line + stringFromI32(said)
+    app_network_note(app, line)
+  }
+  if(start == 0 && count > 0) {
+    // The first page says how much there is: the rest is asked for now.
+    for([i32 mut] next{count}; next < said; next = next + page_size()) {
+      app_library_paging_plexAskPage(app, shelf, next, 0)
+    }
+  }
+  app.plexShelves[at].loaded = app.plexShelves[at].loaded + added
+  // The server's total is not taken on trust (one may say none, or a library may grow meanwhile): a full page
+  // that is the last one asked for has the next one asked for, until a page comes short or brings nothing new.
+  // A server that sends everything at once sends more than a page, and is not asked again.
+  if(count == page_size() && added > 0 && start + count >= app.plexShelves[at].asked) {
+    app_library_paging_plexAskPage(app, shelf, start + count, 0)
+  }
+  [mut] total{said}
+  if(total < app.plexShelves[at].loaded) {
+    total = app.plexShelves[at].loaded
+  }
+  if(total != app.plexShelves[at].total) {
+    app.plexShelves[at].total = total
+    app_network_settingsLaidOut(app)
+  }
+  app_library_paging_plexProgress(app)
+}
+
+// A page of a server playlist's tracks: `parts` is the answer's key, the reading, where the page starts, and
+// Lur's id of the playlist.
+[effects(heap_alloc, channel)]
+app_library_paging_playlistPage([Lur mut] app, [SourceKind] source, [StringView] parts, [bool] ok, [String] body) {
+  [i32] start{part_number(parts, 1)}
+  [String] id{parts.splitPart(stringFrom("|").view(), 2).toOwned()}
+  [i32] at{app_playlists_playlistIndex(app, id.view())}
+  if(!ok || at < 0) {
+    return()
+  }
+  [Document] doc{parse(body.view())}
+  if(!doc.parsed()) {
+    return()
+  }
+  [mut] items{-1}
+  [mut] total{-1}
+  [mut] prefix{stringFrom("1:")}
+  [mut] idName{stringFrom("ratingKey")}
+  if(source == SourceKind.plex) {
+    [i32] container{doc.get(doc.root(), stringFrom("MediaContainer").view())}
+    items = doc.get(container, stringFrom("Metadata").view())
+    total = doc.asI32Or(doc.get(container, stringFrom("totalSize").view()), -1)
+  } else {
+    items = doc.get(doc.root(), stringFrom("Items").view())
+    total = doc.asI32Or(doc.get(doc.root(), stringFrom("TotalRecordCount").view()), -1)
+    prefix = stringFrom("2:")
+    idName = stringFrom("Id")
+  }
+  if(start == 0) {
+    app_library_paging_dropEntries(app, id.view())
+  }
+  [mut] node{doc.firstChild(items)}
+  [mut] count{0}
+  while(node >= 0) {
+    [String] item{doc.text(doc.get(node, idName.view())).toOwned()}
+    app_playlists_addServerEntry(app, id, own(prefix) + item)
+    count = count + 1
+    node = doc.nextSibling(node)
+  }
+  if(count > 0 && start + count < total) {
+    app_library_paging_askPlaylistPage(app, id.view(), start + count)
+  } else {
+    app.playlists[at].loaded = true
+  }
+  if(app.pq.playingList.view().equals(id.view())) {
+    app_playlists_refreshQueue(app)
+  }
+}
+
+// Asks the Jellyfin server for the user's tracks from `start` on.
+[effects(heap_alloc, channel)]
+app_library_paging_jellyfinAskPage([Lur mut] app, [i32] start, [i32] tries) {
+  [String] key{jellyfin_library_page_key(app.jellyfinRun, start, tries)}
+  [String] url{jellyfin_library_page_url(app.jellyfinUrl, app.jellyfinUser, start, page_size())}
+  if(start + page_size() > app.jellyfinAsked) {
+    app.jellyfinAsked = start + page_size()
+  }
+  app.jellyfinPagesLeft = app.jellyfinPagesLeft + 1
+  app_library_paging_enqueue(app, RequestKind.jellyfinLibraryPage, key, url)
+}
+
+[effects(heap_alloc, channel)]
+app_library_paging_jellyfinProgress([Lur mut] app) {
+  if(app.jellyfinPagesLeft <= 0) {
+    app.sources[2].status = SourceStatus.connected
+    app.sources[2].loading = false
+    app_network_reindex(app)
+    if(app.tracing) {
+      app_network_note(app, stringFrom("jellyfin library read: ") + stringFromI32(app.jellyfinLoaded) + stringFrom(" tracks"))
+    }
+    return()
+  }
+  app.sources[2].loading = true
+  if(app.jellyfinLoaded >= app.jellyfinIndexAt) {
+    app.sources[2].status = SourceStatus.connected
+    app.jellyfinIndexAt = app.jellyfinLoaded * 2
+    app_network_reindex(app)
+  }
+}
+
+// An answer to a page of the Jellyfin library or of a playlist.
+[effects(heap_alloc, channel)]
+app_library_paging_jellyfinPage([Lur mut] app, [RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  [StringView] parts{key.view()}
+  if(part_number(parts, 0) != app.jellyfinRun) {
+    return()
+  }
+  if(kind == RequestKind.jellyfinPlaylistPage) {
+    app_library_paging_playlistPage(app, SourceKind.jellyfin, parts, ok, body)
+    return()
+  }
+  [i32] start{part_number(parts, 1)}
+  [i32] tries{part_number(parts, 2)}
+  app.jellyfinPagesLeft = app.jellyfinPagesLeft - 1
+  if(!ok) {
+    if(tries < 2 && status != 401 && status != 403) {
+      app_library_paging_jellyfinAskPage(app, start, tries + 1)
+    } else {
+      app_library_paging_sourceFailed(app, 2, status)
+      app_network_reindex(app)
+    }
+    return()
+  }
+  [Document] doc{parse(body.view())}
+  if(!doc.parsed()) {
+    app_library_paging_sourceFailed(app, 2, -1)
+    app_network_reindex(app)
+    return()
+  }
+  [i32] items{doc.get(doc.root(), stringFrom("Items").view())}
+  [mut] node{doc.firstChild(items)}
+  [mut] count{0}
+  [i32] before{app.stagingLibrary.tracks.count()}
+  while(node >= 0) {
+    app.stagingLibrary.addTrack(app_library_paging_jellyfinTrack(app, doc, node))
+    count = count + 1
+    node = doc.nextSibling(node)
+  }
+  [i32] added{app.stagingLibrary.tracks.count() - before}
+  [i32] said{doc.asI32Or(doc.get(doc.root(), stringFrom("TotalRecordCount").view()), -1)}
+  if(start == 0 && count > 0) {
+    for([i32 mut] next{count}; next < said; next = next + page_size()) {
+      app_library_paging_jellyfinAskPage(app, next, 0)
+    }
+  }
+  app.jellyfinLoaded = app.jellyfinLoaded + added
+  // As with Plex: the total is not taken on trust, a full last page has the next one asked for.
+  if(count == page_size() && added > 0 && start + count >= app.jellyfinAsked) {
+    app_library_paging_jellyfinAskPage(app, start + count, 0)
+  }
+  app.jellyfinTotal = said
+  if(app.jellyfinTotal < app.jellyfinLoaded) {
+    app.jellyfinTotal = app.jellyfinLoaded
+  }
+  app_library_paging_jellyfinProgress(app)
+}
+
+// A server source could not be read. `status` is the HTTP status: 0 when nothing answered, below 0 when the answer
+// was not the service's. The problem names what happened and the hint what to try.
+[effects(heap_alloc)]
+app_library_paging_sourceFailed([Lur mut] app, [i32] s, [i32] status) {
+  app.sources[s].status = SourceStatus.offline
+  app.sources[s].loading = false
+  app_library_paging_endReading(app, s)
+  [mut] service{stringFrom("Plex")}
+  [mut] secret{stringFrom("token")}
+  [mut] place{host_port_of(app.plexUrl.view())}
+  if(s == 2) {
+    service = stringFrom("Jellyfin")
+    secret = stringFrom("API key")
+    place = host_port_of(app.jellyfinUrl.view())
+  }
+  if(status == 401 || status == 403) {
+    app.sources[s].problem = service + stringFrom(" refused that ") + secret + stringFrom(".")
+    app.sources[s].hint = String{}
+    return()
+  }
+  if(status == 0) {
+    app.sources[s].problem = stringFrom("No answer from ") + place + stringFrom(".")
+    app.sources[s].hint = stringFrom("Check the address, and that the server is on.")
+    return()
+  }
+  app.sources[s].problem = place + stringFrom(" isn’t answering as ") + service + stringFrom(".")
+  if(status > 0) {
+    app.sources[s].hint = stringFrom("It replied with HTTP ") + stringFromI32(status) +
+                           stringFrom(". Check the port.")
+  } else {
+    app.sources[s].hint = stringFrom("Something else replied there. Check the port.")
+  }
+}
+
+[effects(heap_alloc, channel)]
+app_library_paging_plexAnswer([Lur mut] app, [RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  if(!ok) {
+    app_library_paging_sourceFailed(app, 1, status)
+    return()
+  }
+  [Document] doc{parse(body.view())}
+  if(!doc.parsed()) {
+    app_library_paging_sourceFailed(app, 1, -1)
+    return()
+  }
+  [i32] container{doc.get(doc.root(), stringFrom("MediaContainer").view())}
+  if(kind == RequestKind.plexRoot && container < 0) {
+    app_library_paging_sourceFailed(app, 1, -1)
+    return()
+  }
+  if(kind == RequestKind.plexRoot) {
+    [i32] name{doc.get(container, stringFrom("friendlyName").view())}
+    if(name >= 0) {
+      app.sources[1].server = doc.text(name).toOwned()
+    }
+    app_network_trackRequest(app, app_network_httpGet(app, own(app.plexUrl) + stringFrom("/library/sections"), app_network_plexHeaders(app)),
+                      RequestKind.plexSections, String{})
+    app_network_trackRequest(app, app_network_httpGet(app, own(app.plexUrl) + stringFrom("/playlists?playlistType=audio"), app_network_plexHeaders(app)),
+                      RequestKind.plexPlaylists, String{})
+  }
+  if(kind == RequestKind.plexSections) {
+    // The music libraries: those in use are read, a page at a time; the others are asked how much they hold.
+    app.plexShelves = plex_parse_shelves(doc, container)
+    for([i32 mut] i{0}; i < app.plexShelves.count(); ++i) {
+      if(app_library_paging_plexShelfLeftOut(app, app.plexShelves[i].uuid.view())) {
+        app.plexShelves[i].on = 0
+      }
+    }
+    app.stagingLibrary.dropSource(SourceKind.plex)
+    app_network_reindex(app)
+    app.plexGenreAt = StringMap<i32>{}
+    app.plexGenreTexts = vector<String>()
+    app.plexIndexAt = 1
+    app.plexPagesLeft = 0
+    [mut] reading{0}
+    for([i32 mut] i{0}; i < app.plexShelves.count(); ++i) {
+      if(app.plexShelves[i].on == 1) {
+        app_library_paging_plexAskPage(app, app.plexShelves[i].id, 0, 0)
+        app_plex_plexAskGenres(app, app.plexShelves[i].id, 9, 0)
+        app_plex_plexAskGenres(app, app.plexShelves[i].id, 8, 0)
+        reading = reading + 1
+      } else {
+        app_library_paging_plexAskCount(app, app.plexShelves[i].id)
+      }
+    }
+    if(reading == 0) {
+      // No music library, or every one left out: there is nothing to read.
+      app.sources[1].status = SourceStatus.connected
+      app.sources[1].loading = false
+    }
+    app_network_settingsLaidOut(app)
+  }
+  if(kind == RequestKind.plexPlaylists) {
+    [vector<Playlist> mut] kept{vector<Playlist>()}
+    for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+      if(app.playlists[i].source != SourceKind.plex) {
+        kept.push(app.playlists[i])
+      }
+    }
+    app.playlists = kept
+    [vector<Playlist>] parsed{plex_parse_playlists(doc, container)}
+    for([i32 mut] i{0}; i < parsed.count(); ++i) {
+      app.playlists.push(parsed[i])
+      app_library_paging_loadServerPlaylist(app, app.playlists.count() - 1)
+    }
+  }
+}
+
+// Asks how many tracks library `shelf` of the Plex server holds, without reading them.
+[effects(heap_alloc, channel)]
+app_library_paging_plexAskCount([Lur mut] app, [i32] shelf) {
+  [String] key{plex_shelf_count_key(app.plexRun, shelf)}
+  [String] url{plex_shelf_count_url(app.plexUrl, shelf)}
+  app_library_paging_enqueue(app, RequestKind.plexShelfCount, key, url)
+}
+
+// The Plex server is another one, or none: its libraries are not this one's.
+[effects(heap_alloc)]
+app_library_paging_clearPlexShelves([Lur mut] app) {
+  app.plexShelves = vector<PlexShelf>()
+  app_network_settingsLaidOut(app)
+}
+
+// Whether the user left out the Plex library with this id (the preference `plexLibrariesOff`).
+[bool effects(heap_alloc)]
+app_library_paging_plexShelfLeftOut([Lur] app, [StringView] id) {
+  [mut] out{false}
+  for([i32 mut] i{0}; i < ps_ui_pref_list_count("plexLibrariesOff"); ++i) {
+    [String] one{ps_ui_pref_list_get("plexLibrariesOff", i)}
+    if(one.view().equals(id)) {
+      out = true
+    }
+  }
+  return(out)
+}
+
+// Uses library `at` of the Plex server or leaves it out, and remembers which: a library that comes back is read,
+// one that goes leaves the tracks it gave.
+[effects(heap_alloc, channel)]
+app_library_paging_setPlexShelf([Lur mut] app, [i32] at, [bool] on) {
+  if(at < 0 || at >= app.plexShelves.count()) {
+    return()
+  }
+  [i32] shelf{app.plexShelves[at].id}
+  [mut] value{0}
+  if(on) {
+    value = 1
+  }
+  if(app.plexShelves[at].on == value) {
+    return()
+  }
+  app.plexShelves[at].on = value
+  ps_ui_pref_list_clear("plexLibrariesOff")
+  for([i32 mut] i{0}; i < app.plexShelves.count(); ++i) {
+    if(app.plexShelves[i].on == 0) {
+      ps_ui_pref_list_add("plexLibrariesOff", app.plexShelves[i].uuid)
+    }
+  }
+  if(!app.sources[1].on || app.sources[1].status == SourceStatus.offline) {
+    // Nothing is being read: the choice counts from the next time on.
+    return()
+  }
+  app.plexShelves[at].loaded = 0
+  app.plexShelves[at].asked = 0
+  if(on) {
+    if(app.plexIndexAt < 1) {
+      app.plexIndexAt = 1
+    }
+    app.sources[1].loading = true
+    app_library_paging_plexAskPage(app, shelf, 0, 0)
+    app_plex_plexAskGenres(app, shelf, 9, 0)
+    app_plex_plexAskGenres(app, shelf, 8, 0)
+    app_playback_ensureTimer(app)
+  } else {
+    // Its pages still in line are not asked for; those under way are dropped as they come.
+    app.plexPagesLeft = app.plexPagesLeft - app.jobs.clearForPlexShelf(app.plexRun, shelf)
+    app.stagingLibrary.dropShelf(SourceKind.plex, shelf)
+    if(app.plexPagesLeft <= 0) {
+      app.sources[1].loading = false
+    }
+    app_network_reindex(app)
+  }
+}
+
+[Track effects(heap_alloc)]
+app_library_paging_plexTrack([Lur] app, [Document] doc, [i32] node) {
+  [mut] track{plex_track_from_json(doc, node, app.plexUrl, app.plexToken)}
+  if(track.genre.count() == 0) {
+    track.genre = app_plex_plexGenreOf(app, track.parentId, track.grandId)
+  }
+  return(track)
+}
+
+[effects(heap_alloc)]
+app_library_paging_dropEntries([Lur mut] app, [StringView] playlist) {
+  [vector<PlaylistEntry> mut] kept{vector<PlaylistEntry>()}
+  for([i32 mut] i{0}; i < app.entries.count(); ++i) {
+    if(!app.entries[i].playlist.view().equals(playlist)) {
+      kept.push(app.entries[i])
+    }
+  }
+  app.entries = kept
+}
+
+[effects(heap_alloc, channel)]
+app_library_paging_loadServerPlaylist([Lur mut] app, [i32] index) {
+  [String] id{app.playlists[index].id}
+  app_library_paging_askPlaylistPage(app, id.view(), 0)
+}
+
+// Asks for the music and the playlists of `jellyfinUser`.
+[effects(heap_alloc, channel)]
+app_library_paging_readJellyfinLibrary([Lur mut] app) {
+  if(app.jellyfinUser.count() == 0) {
+    app_library_paging_sourceFailed(app, 2, -1)
+    return()
+  }
+  [String] lists{jellyfin_playlists_url(app.jellyfinUrl, app.jellyfinUser)}
+  app.stagingLibrary.dropSource(SourceKind.jellyfin)
+  app_network_reindex(app)
+  app.jellyfinIndexAt = 1
+  app.jellyfinPagesLeft = 0
+  app.jellyfinLoaded = 0
+  app.jellyfinAsked = 0
+  app.jellyfinTotal = 0
+  app_library_paging_jellyfinAskPage(app, 0, 0)
+  app_network_trackRequest(app, app_network_httpGet(app, lists, app_network_jellyfinHeaders(app)), RequestKind.jellyfinPlaylists, String{})
+}
+
+[effects(heap_alloc, channel)]
+app_library_paging_jellyfinAnswer([Lur mut] app, [RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  if(!ok) {
+    // An API key belongs to no user, so the server cannot say who "me" is: ask who there is instead.
+    if(kind == RequestKind.jellyfinMe && status != 0 && status != 401 && status != 403) {
+      app_network_trackRequest(app, app_network_httpGet(app, own(app.jellyfinUrl) + stringFrom("/Users"), app_network_jellyfinHeaders(app)),
+                        RequestKind.jellyfinUsers, String{})
+      return()
+    }
+    if(kind != RequestKind.jellyfinInfo) {
+      app_library_paging_sourceFailed(app, 2, status)
+    }
+    return()
+  }
+  [Document] doc{parse(body.view())}
+  if(!doc.parsed()) {
+    if(kind != RequestKind.jellyfinInfo) {
+      app_library_paging_sourceFailed(app, 2, -1)
+    }
+    return()
+  }
+  [i32] root{doc.root()}
+  if(kind == RequestKind.jellyfinUsers) {
+    // The first user's library (a server lists its administrator first).
+    [i32] user{doc.firstChild(root)}
+    if(user >= 0) {
+      app.jellyfinUser = doc.text(doc.get(user, stringFrom("Id").view())).toOwned()
+    } else {
+      app.jellyfinUser = String{}
+    }
+    app_library_paging_readJellyfinLibrary(app)
+  }
+  if(kind == RequestKind.jellyfinInfo) {
+    [i32] name{doc.get(root, stringFrom("ServerName").view())}
+    if(name >= 0) {
+      app.sources[2].server = doc.text(name).toOwned()
+    }
+  }
+  if(kind == RequestKind.jellyfinMe) {
+    app.jellyfinUser = doc.text(doc.get(root, stringFrom("Id").view())).toOwned()
+    app_library_paging_readJellyfinLibrary(app)
+  }
+  if(kind == RequestKind.jellyfinPlaylists) {
+    [vector<Playlist> mut] kept{vector<Playlist>()}
+    for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+      if(app.playlists[i].source != SourceKind.jellyfin) {
+        kept.push(app.playlists[i])
+      }
+    }
+    app.playlists = kept
+    [vector<Playlist>] parsed{jellyfin_parse_playlists(doc, root)}
+    for([i32 mut] i{0}; i < parsed.count(); ++i) {
+      app.playlists.push(parsed[i])
+      app_library_paging_loadServerPlaylist(app, app.playlists.count() - 1)
+    }
+  }
+}
+
+[Track effects(heap_alloc)]
+app_library_paging_jellyfinTrack([Lur] app, [Document] doc, [i32] node) {
+  return(jellyfin_track_from_json(doc, node, app.jellyfinUrl, app.jellyfinKey))
+}

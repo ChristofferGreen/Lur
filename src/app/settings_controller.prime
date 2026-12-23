@@ -1,0 +1,302 @@
+// Settings window lifecycle, actions, pointer/wheel/text event handling.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+//
+// Thin coordinators over `SettingsState` and the helpers in `src/ui/settings_view.prime`.
+
+[effects(heap_alloc)]
+app_settings_openSettings([Lur mut] app) {
+  if(app.settings.isOpen()) {
+    ps_ui_window_show(app.settings.window)
+    return()
+  }
+  // It opens at the player's scale.
+  [f64] scale{most(0.75f64, app.paint.canvas.scale())}
+  app.settings.plexRows = 0
+  [f64] high{settings_height(0.0f64)}
+  app.settings.window = ps_ui_window_create("Lur Sources", convert<i32>(settings_width() * scale + 0.5f64),
+                                             convert<i32>(high * scale + 0.5f64))
+  ps_ui_window_set_style(app.settings.window, 1)
+  app.settings.paint = Painter{[canvas] canvas_in(app.settings.window, true)}
+  app.settings.paint.canvas.setDesign(settings_width(), high, high, high, scale, scale)
+  app.settings.scale = scale
+  app.settings.ensureFields(text_bright())
+  app.settings.draftFolder = app.musicFolder
+  app.settings.draftPlexUrl = app.plexUrl
+  app.settings.draftPlexToken = app.plexToken
+  app.settings.draftJellyfinUrl = app.jellyfinUrl
+  app.settings.draftJellyfinKey = app.jellyfinKey
+  ps_ui_text_field_set_text(app.settings.musicField, app.musicFolder)
+  ps_ui_text_field_set_text(app.settings.plexUrlField, app.plexUrl)
+  ps_ui_text_field_set_text(app.settings.plexTokenField, app.plexToken)
+  ps_ui_text_field_set_text(app.settings.jellyfinUrlField, app.jellyfinUrl)
+  ps_ui_text_field_set_text(app.settings.jellyfinKeyField, app.jellyfinKey)
+  app.settings.plexReveal = false
+  app.settings.jellyfinReveal = false
+  for([i32 mut] f{0}; f < 5; ++f) {
+    app.settings.placeField(f)
+  }
+  app_network_settingsLaidOut(app)
+  app.settings.resetPointer()
+  app.settings.paint.canvas.focus()
+  app_plex_drawSettings(app)
+  ps_ui_window_show(app.settings.window)
+}
+
+[effects(heap_alloc)]
+app_settings_closeSettings([Lur mut] app) {
+  if(app.settings.isOpen()) {
+    if(app.plexAuth.isActive()) {
+      app_plex_plexSignCancel(app)
+    }
+    // The fields leave the canvas with the window and wait for the next time.
+    ps_ui_window_close(app.settings.window)
+    app.settings.window = 0u64
+    app.settings.focus = 0u64
+  }
+}
+
+// Uses the folder that is typed: remembers it and reads it.
+[effects(heap_alloc, channel, ffi)]
+app_settings_applyFolder([Lur mut] app) {
+  [String] typed{app.settings.draftFolder.view().trim().toOwned()}
+  app.musicFolder = typed
+  app.settings.draftFolder = typed
+  ps_ui_text_field_set_text(app.settings.musicField, typed)
+  app_persistence_saveTextPrefs(app)
+  app_network_setSourceOn(app, 0, true)
+}
+
+// Connects server source `s` with what is typed: the address in full and the secret alone become its settings
+// (the fields show them so), the source goes on, and its card follows the answer.
+[effects(heap_alloc, channel, ffi)]
+app_settings_settingsConnect([Lur mut] app, [i32] s) {
+  [String] address{app.settings.typedAddress(s)}
+  [String] secret{app.settings.typedSecret(s)}
+  if(address.count() == 0 || secret.count() == 0) {
+    return()
+  }
+  if(s == 1) {
+    // Details given by hand end a sign-in that is going on.
+    if(app.plexAuth.isActive()) {
+      app_plex_plexSignCancel(app)
+    }
+    app.plexAuth.clearProblem()
+    if(!address.view().equals(app.plexUrl.view())) {
+      app.sources[1].server = String{}
+      app_library_paging_clearPlexShelves(app)
+    }
+    app.plexUrl = address
+    app.plexToken = secret
+    app.settings.draftPlexUrl = address
+    app.settings.draftPlexToken = secret
+    ps_ui_text_field_set_text(app.settings.plexUrlField, address)
+    ps_ui_text_field_set_text(app.settings.plexTokenField, secret)
+    ps_ui_text_field_set_text(app.settings.plexTokenShown, secret)
+  }
+  if(s == 2) {
+    if(!address.view().equals(app.jellyfinUrl.view())) {
+      app.sources[2].server = String{}
+    }
+    app.jellyfinUrl = address
+    app.jellyfinKey = secret
+    app.settings.draftJellyfinUrl = address
+    app.settings.draftJellyfinKey = secret
+    ps_ui_text_field_set_text(app.settings.jellyfinUrlField, address)
+    ps_ui_text_field_set_text(app.settings.jellyfinKeyField, secret)
+    ps_ui_text_field_set_text(app.settings.jellyfinKeyShown, secret)
+  }
+  app_persistence_saveTextPrefs(app)
+  app_network_setSourceOn(app, s, true)
+}
+
+// Forgets the address and the secret of server source `s` and turns it off.
+[effects(heap_alloc, channel, ffi)]
+app_settings_forgetSource([Lur mut] app, [i32] s) {
+  if(s == 1) {
+    if(app.plexAuth.isActive()) {
+      app_plex_plexSignCancel(app)
+    }
+    app.plexAuth.clearProblem()
+    app_library_paging_clearPlexShelves(app)
+    app.plexUrl = String{}
+    app.plexToken = String{}
+    app.settings.draftPlexUrl = String{}
+    app.settings.draftPlexToken = String{}
+    ps_ui_text_field_set_text(app.settings.plexUrlField, String{})
+    ps_ui_text_field_set_text(app.settings.plexTokenField, String{})
+    ps_ui_text_field_set_text(app.settings.plexTokenShown, String{})
+  }
+  if(s == 2) {
+    app.jellyfinUrl = String{}
+    app.jellyfinKey = String{}
+    app.jellyfinUser = String{}
+    app.settings.draftJellyfinUrl = String{}
+    app.settings.draftJellyfinKey = String{}
+    ps_ui_text_field_set_text(app.settings.jellyfinUrlField, String{})
+    ps_ui_text_field_set_text(app.settings.jellyfinKeyField, String{})
+    ps_ui_text_field_set_text(app.settings.jellyfinKeyShown, String{})
+  }
+  app_persistence_saveTextPrefs(app)
+  app_network_setSourceOn(app, s, false)
+  app.sources[s].server = stringFrom("No server")
+  app.sources[s].problem = String{}
+  app.sources[s].hint = String{}
+  app_playback_ensureTimer(app)
+}
+
+// Shows or hides the secret of server source `s`: the other of its two fields takes the place, with the keyboard.
+[effects(heap_alloc)]
+app_settings_toggleReveal([Lur mut] app, [i32] s) {
+  [i32 mut] f{2}
+  if(s == 2) {
+    f = 4
+  }
+  app.settings.paint.canvas.place(app.settings.field(f), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+  if(s == 1) {
+    app.settings.plexReveal = !app.settings.plexReveal
+    ps_ui_text_field_set_text(app.settings.field(f), app.settings.draftPlexToken)
+  } else {
+    app.settings.jellyfinReveal = !app.settings.jellyfinReveal
+    ps_ui_text_field_set_text(app.settings.field(f), app.settings.draftJellyfinKey)
+  }
+  app.settings.placeField(f)
+  ps_ui_widget_focus(app.settings.field(f))
+}
+
+[effects(heap_alloc)]
+app_settings_settingsDown([Lur mut] app, [f64] x, [f64] y) {
+  app.settings.pointerDown(x, y)
+}
+
+// A press that is let go on the spot it began on does what the spot is for.
+[effects(heap_alloc, channel, ffi)]
+app_settings_settingsUp([Lur mut] app, [f64] x, [f64] y) {
+  [Hit] hit{app.settings.pointerUp(x, y)}
+  [HitKind] pressed{hit.kind}
+  [i32] index{hit.index}
+  if(pressed == HitKind.none) {
+    return()
+  }
+  if(pressed == HitKind.setSwitch) {
+    if(app.sources[index].on) {
+      app_network_setSourceOn(app, index, false)
+    } else {
+      // Switching a server on with details typed but not yet used connects with them.
+      [String] address{app.settings.typedAddress(index)}
+      [String] secret{app.settings.typedSecret(index)}
+      if(index > 0 && address.count() > 0 && secret.count() > 0) {
+        app_settings_settingsConnect(app, index)
+      } else {
+        app_network_setSourceOn(app, index, true)
+      }
+    }
+    app_playback_ensureTimer(app)
+  }
+  if(pressed == HitKind.setChoose) {
+    [String] folder{ps_ui_open_folder_panel("Choose your music folder")}
+    if(folder.count() > 0) {
+      app.settings.draftFolder = folder
+      app_settings_applyFolder(app)
+    }
+  }
+  if(pressed == HitKind.setConnect) {
+    app_settings_settingsConnect(app, index)
+  }
+  if(pressed == HitKind.setForget) {
+    app_settings_forgetSource(app, index)
+  }
+  if(pressed == HitKind.setReveal) {
+    app_settings_toggleReveal(app, index)
+  }
+  if(pressed == HitKind.setHelp) {
+    if(index == 1) {
+      open_url(stringFrom("https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/"))
+    } else {
+      // The key is made in the server's own pages.
+      [String] address{app.settings.typedAddress(2)}
+      if(address.count() > 0) {
+        open_url(address + stringFrom("/web/"))
+      }
+    }
+  }
+  if(pressed == HitKind.setSignIn) {
+    app_plex_plexSignIn(app)
+  }
+  if(pressed == HitKind.setSignCancel) {
+    app_plex_plexSignCancel(app)
+  }
+  if(pressed == HitKind.setSignPage) {
+    app_plex_plexOpenSignPage(app)
+  }
+  if(pressed == HitKind.setShelf) {
+    if(index >= 0 && index < app.plexShelves.count()) {
+      app_library_paging_setPlexShelf(app, index, app.plexShelves[index].on == 0)
+    }
+  }
+  if(pressed == HitKind.setServer) {
+    app_plex_plexChoose(app, index)
+  }
+  if(pressed == HitKind.setDone) {
+    app_settings_closeSettings(app)
+  }
+}
+
+// The wheel moves the list of servers to choose from.
+[effects(none)]
+app_settings_settingsScrolled([Lur mut] app, [f64] x, [f64] y, [f64] distance) {
+  if(app.plexAuth.phase == PlexSignPhase.choosingServer &&
+     inside(x, y, 26.0f64, settings_card_top(1, 0.0f64) + 40.0f64, settings_width() - 52.0f64, 66.0f64)) {
+    app.plexAuth.listScroll = most(0.0f64, app.plexAuth.listScroll + distance)
+  }
+}
+
+// What a text field reports: its text as it is typed (20), Return (21), and the keyboard coming and going (43).
+[effects(heap_alloc, channel, ffi)]
+app_settings_settingsEvent([Lur mut] app, [UiEvent] event) {
+  [i32] slot{app.settings.slotOf(event.widget)}
+  if(!app.settings.isOpen() || slot < 0) {
+    return()
+  }
+  if(event.code == 43) {
+    if(event.command == 1) {
+      app.settings.focus = event.widget
+    } else {
+      if(app.settings.focus == event.widget) {
+        app.settings.focus = 0u64
+      }
+    }
+  }
+  if(event.code == 20 || event.code == 21) {
+    [String] text{ui_event_text()}
+    app.settings.setDraft(slot, text)
+    if(slot == 1 || slot == 2) {
+      app.plexAuth.clearProblem()
+    }
+    // A whole Plex address pasted where the token goes: the token is what stays.
+    if(slot == 2 && text.view().contains(stringFrom("X-Plex-Token=").view())) {
+      [String] token{token_in(text.view())}
+      app.settings.draftPlexToken = token
+      ps_ui_text_field_set_text(event.widget, token)
+    }
+  }
+  if(event.code == 21) {
+    if(slot == 0) {
+      app_settings_applyFolder(app)
+    }
+    if(slot == 1 || slot == 2) {
+      app_settings_settingsConnect(app, 1)
+    }
+    if(slot == 3 || slot == 4) {
+      app_settings_settingsConnect(app, 2)
+    }
+  }
+}

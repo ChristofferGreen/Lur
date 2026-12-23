@@ -1,0 +1,268 @@
+// Application startup, main event loop dispatch, and menu command handling.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+[effects(heap_alloc, channel, ffi)]
+app_loop_start([Lur mut] app, [u64] window) {
+  app.window = window
+  app.paint = Painter{[canvas] canvas_in(window, true)}
+  app.drawTrafficLights = ps_ui_platform() == 5
+  app.audio = create_audio_player()
+  app.dataFolder = data_folder()
+  for([i32 mut] s{0}; s < source_count(); ++s) {
+    app.sources.push(SourceState{})
+  }
+  app_persistence_loadPreferences(app)
+  for([i32 mut] s{0}; s < source_count(); ++s) {
+    if(app.sources[s].on) {
+      app.settings.switchGlide.push(1.0f64)
+    } else {
+      app.settings.switchGlide.push(0.0f64)
+    }
+  }
+  app_persistence_loadPlaylists(app)
+  app_playback_loadRatings(app)
+  app_persistence_loadSession(app)
+  app.audio.setVolume(app.volume)
+  if(app.playlists.count() == 0) {
+    [mut] first{Playlist{}}
+    first.id = stringFrom("local-1")
+    first.name = stringFrom("Favourites")
+    app.playlists.push(first)
+    app.dirty = true
+  }
+  // A server's playlist arrives with the server's answer; a missing playlist of Lur's own is gone.
+  if(app.shown.count() == 0 || (app.shown.view().startsWith(stringFrom("local-").view()) &&
+                                 app_playlists_playlistIndex(app, app.shown.view()) < 0)) {
+    app.shown = app.playlists[0].id
+  }
+  app.width = app.paint.canvas.width()
+  app.height = app.paint.canvas.height()
+  app.applyDesign()
+  app.width = app.paint.canvas.width()
+  app.height = app.paint.canvas.height()
+  for([i32 mut] s{0}; s < source_count(); ++s) {
+    if(app.sources[s].on) {
+      app_network_connectSource(app, s)
+    }
+  }
+  app.paint.canvas.focus()
+  app_playback_ensureTimer(app)
+}
+
+// One event; returns false when the app should end.
+[bool effects(heap_alloc, channel, ffi)]
+app_loop_handle([Lur mut] app, [UiEvent] event) {
+  [UiEventKind] kind{event.kind}
+  // The pointer and the keys go to the window they happened in.
+  [bool] inSettings{app.settings.isOpen() && event.window == app.settings.window}
+  if(kind == UiEventKind.quitRequested) {
+    return(false)
+  }
+  if(kind == UiEventKind.closeRequested) {
+    if(event.window == app.window) {
+      return(false)
+    }
+    app_settings_closeSettings(app)
+  }
+  if(kind == UiEventKind.command) {
+    app_loop_runCommand(app, event.command)
+  }
+  if(kind == UiEventKind.timer) {
+    app_playback_tick(app)
+  }
+  if(kind == UiEventKind.resize && !inSettings) {
+    app.width = app.paint.canvas.width()
+    app.height = app.paint.canvas.height()
+    if(app.libOpen) {
+      app.openHeight = app.height
+      app_layout_clampNavHeight(app)
+    }
+  }
+  if(kind == UiEventKind.mouseDown) {
+    if(inSettings) {
+      app_settings_settingsDown(app, event.x, event.y)
+    } else {
+      // The secondary button, or the primary one with Control held, asks for a context menu.
+      if(event.button == 1 || (event.button == 0 && (event.modifiers & 2) != 0)) {
+        app.contextDown(event.x, event.y)
+      } else {
+        app.mouseDown(event.x, event.y, event.clicks, event.modifiers)
+      }
+    }
+  }
+  if(kind == UiEventKind.pointerMove) {
+    if(inSettings) {
+      app.settings.pointerMove(event.x, event.y, event.button >= 0)
+    } else {
+      app.pointerMoved(event.x, event.y, event.button >= 0)
+    }
+  }
+  if(kind == UiEventKind.pointerLeave) {
+    if(inSettings) {
+      app.settings.pointerLeave()
+    } else {
+      app.pointerX = -1.0f64
+      app.pointerY = -1.0f64
+      app_playback_ensureTimer(app)
+    }
+  }
+  if(kind == UiEventKind.mouseUp) {
+    if(inSettings) {
+      app_settings_settingsUp(app, event.x, event.y)
+    } else {
+      app.mouseUp(event.x, event.y)
+    }
+  }
+  if(kind == UiEventKind.scroll) {
+    if(inSettings) {
+      app_settings_settingsScrolled(app, event.x, event.y, event.scrollY)
+    } else {
+      app.scrolled(event.x, event.y, event.scrollY)
+    }
+  }
+  if(kind == UiEventKind.keyDown) {
+    if(inSettings) {
+      // Escape gives up a sign-in that is going on before it closes the window.
+      if(event.key == key_escape() && app.plexAuth.isActive()) {
+        app_plex_plexSignCancel(app)
+      } else {
+        if(event.key == key_escape() || event.key == key_enter()) {
+          app_settings_closeSettings(app)
+        }
+      }
+    } else {
+      app.keyDown(event.key, event.modifiers)
+    }
+  }
+  if(kind == UiEventKind.audio && event.widget == app.audio.handle) {
+    [PlaybackState] state{playback_state(event.command)}
+    if(state == PlaybackState.ended) {
+      app_playback_trackEnded(app)
+    } else {
+      app.playback = state
+      if(state == PlaybackState.playing && app.pendingSeek > 0.0f64) {
+        // Where the last run left the track, in case the player was not ready to move there when it opened.
+        if(app.audio.position() < app.pendingSeek - 2.0f64) {
+          app.audio.seek(app.pendingSeek)
+          app.npDirty = true
+        }
+        app.pendingSeek = 0.0f64
+      }
+      if(state == PlaybackState.failed && app.current >= 0) {
+        app_playback_showFlash(app, stringFrom("Can’t play “") + own(app.library.tracks[app.current].title) +
+                       stringFrom("”"))
+      }
+    }
+    app_playback_ensureTimer(app)
+  }
+  if(kind == UiEventKind.waveform && event.widget == app.waveform.handle && event.command != 1) {
+    // The file could not be read.
+    app.seekBar.waveNone = true
+  }
+  if(kind == UiEventKind.waveform && event.widget == app.waveform.handle && event.command == 1) {
+    app.wave = vector<f64>()
+    for([i32 mut] i{0}; i < wave_bars(); ++i) {
+      app.wave.push(app.waveform.value(i))
+    }
+    app.waveformReady = true
+  }
+  if(kind == UiEventKind.mediaFound && event.widget == app.scan) {
+    app_network_scanFound(app, ui_event_text())
+  }
+  if(kind == UiEventKind.mediaDone && event.widget == app.scan) {
+    app_network_scanDone(app)
+  }
+  if(kind == UiEventKind.wake) {
+    app_network_drainArtResults(app)
+    app_network_drainIndexResults(app)
+    app_network_drainHttpResults(app)
+    app_network_drainNowPlayingCommands(app)
+  }
+  if(kind == UiEventKind.other) {
+    app_settings_settingsEvent(app, event)
+  }
+  app_network_drainArtResults(app)
+  app_network_drainIndexResults(app)
+  app_network_drainHttpResults(app)
+  app_network_drainNowPlayingCommands(app)
+  app_network_syncNowPlaying(app)
+  if(app.settings.requested) {
+    app.settings.requested = false
+    app_settings_openSettings(app)
+  }
+  app_persistence_saveIfChanged(app)
+  app_persistence_saveSession(app, false)
+  return(true)
+}
+
+[effects(heap_alloc, channel)]
+app_loop_runCommand([Lur mut] app, [i32] rawCommand) {
+  [CommandId] command{command_id_of_code(rawCommand)}
+  if(command == CommandId.openSettings) {
+    app_settings_openSettings(app)
+  }
+  if(command == CommandId.newPlaylist) {
+    app_playlists_newPlaylist(app)
+  }
+  if(command == CommandId.renamePlaylist) {
+    app_playlists_startRename(app)
+  }
+  if(command == CommandId.duplicatePlaylist) {
+    app_playlists_duplicatePlaylist(app)
+  }
+  if(command == CommandId.deletePlaylist) {
+    app_playlists_deletePlaylist(app)
+  }
+  if(command == CommandId.playPause) {
+    if(app_playlists_isPlaying(app)) {
+      app_playback_pausePressed(app)
+    } else {
+      app_playback_playPressed(app)
+    }
+  }
+  if(command == CommandId.nextTrack) {
+    app_playback_nextPressed(app)
+  }
+  if(command == CommandId.previousTrack) {
+    app_playback_previousPressed(app)
+  }
+  if(command == CommandId.stop) {
+    app_playback_stopPressed(app)
+  }
+  if(command == CommandId.toggleShuffle) {
+    app.pq.toggleShuffle()
+    app.dirty = true
+  }
+  if(command == CommandId.toggleRepeat) {
+    app.pq.toggleRepeat()
+    app.dirty = true
+  }
+  if(command == CommandId.togglePlaylist) {
+    app.setPlaylistOpen(!app.libOpen)
+  }
+  if(command == CommandId.nextVisualiser) {
+    app.vizMode = remainder(app.vizMode + 1, 5)
+    app.dirty = true
+  }
+  if(command == CommandId.reloadSources) {
+    for([i32 mut] s{0}; s < source_count(); ++s) {
+      if(app.sources[s].on) {
+        app_network_connectSource(app, s)
+      }
+    }
+  }
+  if(command == CommandId.closeSettings) {
+    app_settings_closeSettings(app)
+  }
+  if((rawCommand >= 41 && rawCommand <= 58) || (rawCommand >= 60 && rawCommand <= 64)) {
+    app.seekMenuCommand(command)
+  }
+}

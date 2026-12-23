@@ -1,0 +1,164 @@
+// Layout constants, window geometry metrics, and hit-testing helpers.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+[f64 effects(none)]
+window_width() {
+  return(550.0f64)
+}
+
+// The bottom of the player part: title bar 28, then art, seek bar and buttons.
+[f64 effects(none)]
+player_bottom() {
+  return(304.0f64)
+}
+
+[f64 effects(none)]
+list_top() {
+  return(370.0f64)
+}
+
+[f64 effects(none)]
+track_row_height() {
+  return(36.0f64)
+}
+
+[f64 effects(none)]
+nested_row_height() {
+  return(24.0f64)
+}
+
+[f64 effects(none)]
+album_row_height() {
+  return(42.0f64)
+}
+
+[f64 effects(none)]
+list_header_height() {
+  return(55.0f64)
+}
+
+[f64 effects(none)]
+nav_row_height() {
+  return(24.0f64)
+}
+
+[f64 effects(none)]
+nav_item_height() {
+  return(22.0f64)
+}
+
+[f64 effects(none)]
+nav_track_height() {
+  return(20.0f64)
+}
+
+[String effects(heap_alloc)]
+viz_name([i32] mode) {
+  [mut] name{stringFrom("Album art")}
+  if(mode == 1) {
+    name = stringFrom("Art + spectrum")
+  }
+  if(mode == 2) {
+    name = stringFrom("Art + halo")
+  }
+  if(mode == 3) {
+    name = stringFrom("Oscilloscope")
+  }
+  if(mode == 4) {
+    name = stringFrom("Spectrum analyser")
+  }
+  return(name)
+}
+
+[f64 effects(none)]
+app_layout_listBottom([Lur] app) {
+  if(app.sourcesCollapsed) {
+    return(app.height - 46.0f64)
+  }
+  return(app.height - 54.0f64 - app.navHeight)
+}
+
+[f64 effects(none)]
+app_layout_navTop([Lur] app) {
+  return(app_layout_listBottom(app) + 14.0f64)
+}
+
+[effects(none)]
+app_layout_clampNavHeight([Lur mut] app) {
+  [f64] limit{app.height - 54.0f64 - list_top() - 90.0f64}
+  app.navHeight = limit(app.navHeight, 36.0f64, most(36.0f64, limit))
+}
+
+[effects(heap_alloc)]
+app_layout_addHit([Lur mut] app, [f64] x, [f64] y, [f64] width, [f64] height, [HitKind] kind, [i32] index, [i32] extra) {
+  app.hits.push(Hit{[x] x, [y] y, [width] width, [height] height, [kind] kind, [index] index, [extra] extra})
+}
+
+[effects(heap_alloc)]
+app_layout_addKeyHit([Lur mut] app, [f64] x, [f64] y, [f64] width, [f64] height, [HitKind] kind, [i32] index, [String] key) {
+  app.hits.push(Hit{[x] x, [y] y, [width] width, [height] height, [kind] kind, [index] index, [extra] 0,
+                     [key] key})
+}
+
+// The last spot drawn under (x, y), -1 for none.
+[i32 effects(none)]
+app_layout_hitAt([Lur] app, [f64] x, [f64] y) {
+  [mut] found{-1}
+  for([i32 mut] i{0}; i < app.hits.count(); ++i) {
+    if(inside(x, y, app.hits[i].x, app.hits[i].y, app.hits[i].width, app.hits[i].height)) {
+      found = i
+    }
+  }
+  return(found)
+}
+
+[bool effects(none)]
+app_layout_hovered([Lur] app, [f64] x, [f64] y, [f64] width, [f64] height) {
+  return(inside(app.pointerX, app.pointerY, x, y, width, height))
+}
+
+// The transport buttons, left to right.
+[HitKind effects(none)]
+transport_kind([i32] index) {
+  [mut] kind{HitKind.next}
+  if(index == 0) {
+    kind = HitKind.previous
+  }
+  if(index == 1) {
+    kind = HitKind.play
+  }
+  if(index == 2) {
+    kind = HitKind.pause
+  }
+  if(index == 3) {
+    kind = HitKind.stop
+  }
+  return(kind)
+}
+
+[f64 effects(none)]
+ease_in_out([f64] t) {
+  [f64] c{limit(t, 0.0f64, 1.0f64)}
+  return(c * c * (3.0f64 - 2.0f64 * c))
+}
+
+// "44.1 kHz" for 44100.
+[String effects(heap_alloc)]
+khz_text([i32] rate) {
+  [mut] out{stringFromI32(rate / 1000)}
+  [i32] rest{(remainder(rate, 1000)) / 100}
+  if(rest > 0) {
+    out.append(".")
+    out = out + stringFromI32(rest)
+  }
+  out.append(" kHz")
+  return(out)
+}

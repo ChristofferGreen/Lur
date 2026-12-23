@@ -1,0 +1,396 @@
+// Playback control, frame ticking, flash messages, and track ratings.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+// Plays position `at` of the playlist `id`.
+[effects(heap_alloc, channel)]
+app_playback_playAt([Lur mut] app, [String copy] id, [i32] at) {
+  [vector<i32>] tracks{app_playlists_flatTracks(app, id.view())}
+  if(!app.pq.selectTrack(id, tracks, at)) {
+    return()
+  }
+  // A track picked by hand starts at its start, also the one the last run left.
+  app.resumeSeconds = 0.0f64
+  app_playback_startTrack(app, app.pq.queue[at])
+  app.follow = true
+}
+
+// How far into the track playback is, in seconds. The track the last run left is shown where it was until it is
+// played.
+[f64 effects(none)]
+app_playback_elapsed([Lur] app) {
+  if(app.playback == PlaybackState.idle && app.resumeSeconds > 0.0f64) {
+    return(app.resumeSeconds)
+  }
+  return(app.audio.position())
+}
+
+// Moves playback to `seconds`; for the track the last run left, that is where Play will start it.
+[effects(none)]
+app_playback_seekTo([Lur mut] app, [f64] seconds) {
+  if(app.playback == PlaybackState.idle && app.current >= 0) {
+    app.resumeSeconds = seconds
+    app.npDirty = true
+    return()
+  }
+  app.audio.seek(seconds)
+  app.npDirty = true
+}
+
+[effects(heap_alloc, channel)]
+app_playback_startTrack([Lur mut] app, [i32] track) {
+  [bool] sameAlbum{app.current >= 0 && track >= 0 &&
+                   app.library.tracks[app.current].albumIndex == app.library.tracks[track].albumIndex}
+  // The track the last run left goes on where it was.
+  [mut] from{0.0f64}
+  if(track == app.current && app.playback == PlaybackState.idle) {
+    from = app.resumeSeconds
+  }
+  app.resumeSeconds = 0.0f64
+  app.resumeKey = String{}
+  app.pendingSeek = from
+  app.current = track
+  if(!sameAlbum) {
+    app.vinylOut = 0.0f64
+  }
+  app.audio.open(app.library.tracks[track].location)
+  app.audio.setVolume(app.volume)
+  if(from > 0.0f64) {
+    app.audio.seek(from)
+  }
+  app.halted = false
+  app.startSerial = app.startSerial + 1
+  app.playback = PlaybackState.loading
+  app.titleClock = 0.0f64
+  app_playback_loadWaveform(app)
+  app_playback_ensureTimer(app)
+}
+
+[effects(heap_alloc)]
+app_playback_loadWaveform([Lur mut] app) {
+  app.waveformReady = false
+  // No outline until the track's own is read; a track that cannot be read (a stream) never gets one.
+  app.wave = vector<f64>()
+  // Only a file is read: a server's stream is known to have none before it is asked for.
+  app.seekBar.waveNone = app.library.tracks[app.current].source != SourceKind.local
+  app.waveform.start(app.library.tracks[app.current].location, wave_bars())
+}
+
+[effects(heap_alloc, channel)]
+app_playback_playPressed([Lur mut] app) {
+  if(app.current < 0) {
+    // Nothing played yet: the shown playlist from its selection or its start.
+    [i32] at{app_playback_selectedFlat(app)}
+    if(at >= 0) {
+      app_playback_playAt(app, app.shown, at)
+    } else {
+      app_playback_playAt(app, app.shown, 0)
+    }
+    return()
+  }
+  if(app.playback == PlaybackState.ended || app.playback == PlaybackState.failed ||
+     app.playback == PlaybackState.idle) {
+    app_playback_startTrack(app, app.current)
+    return()
+  }
+  app.audio.play()
+  app.playback = PlaybackState.playing
+  app.halted = false
+  app_playback_ensureTimer(app)
+}
+
+[effects(none)]
+app_playback_pausePressed([Lur mut] app) {
+  if(app.playback == PlaybackState.playing || app.playback == PlaybackState.loading) {
+    app.audio.pause()
+    app.playback = PlaybackState.paused
+  } else {
+    if(app.playback == PlaybackState.paused) {
+      app.audio.play()
+      app.playback = PlaybackState.playing
+      app.halted = false
+    }
+  }
+}
+
+[effects(none)]
+app_playback_stopPressed([Lur mut] app) {
+  app.audio.stop()
+  app.halted = true
+  if(app.current >= 0) {
+    app.playback = PlaybackState.paused
+  }
+}
+
+[effects(heap_alloc, channel)]
+app_playback_nextPressed([Lur mut] app) {
+  if(app.pq.count() == 0) {
+    return()
+  }
+  [i32] next{app.pq.nextPositionWithSeed(app.now)}
+  if(next < 0) {
+    app.audio.stop()
+    app.playback = PlaybackState.ended
+    return()
+  }
+  app.pq.recordAdvance(next)
+  app_playback_startTrack(app, app.pq.queue[next])
+  app.follow = true
+}
+
+[effects(heap_alloc, channel)]
+app_playback_previousPressed([Lur mut] app) {
+  if(app.pq.count() == 0) {
+    return()
+  }
+  // A few seconds in, Previous starts the track again.
+  if(app_playback_elapsed(app) > 3.0f64 && app.current >= 0) {
+    app_playback_seekTo(app, 0.0f64)
+    return()
+  }
+  [i32] previous{app.pq.previousPosition()}
+  if(previous < 0) {
+    app_playback_seekTo(app, 0.0f64)
+    return()
+  }
+  app_playback_startTrack(app, app.pq.queue[previous])
+  app.follow = true
+}
+
+[effects(heap_alloc, channel)]
+app_playback_trackEnded([Lur mut] app) {
+  app.playback = PlaybackState.ended
+  app.toldFinished = true
+  app_playback_nextPressed(app)
+}
+
+[i32 effects(heap_alloc)]
+app_playback_selectedFlat([Lur] app) {
+  for([i32 mut] r{0}; r < app.rows.count(); ++r) {
+    if(app_playback_rowKey(app, r).view().equals(app.listSelection.view())) {
+      return(app.rows[r].flat)
+    }
+  }
+  return(-1)
+}
+
+[String effects(heap_alloc)]
+app_playback_rowKey([Lur] app, [i32] row) {
+  [mut] key{stringFrom("e")}
+  key = key + stringFromI32(app.rows[row].entry)
+  if(app.rows[row].nested) {
+    key.append(":")
+    key = key + stringFromI32(app.rows[row].number)
+  }
+  return(key)
+}
+
+[effects(none)]
+app_playback_ensureTimer([Lur mut] app) {
+  if(!app.timerOn) {
+    app.timer = start_timer(33)
+    app.timerOn = true
+    app.lastTick = clock_ms()
+  }
+}
+
+// Moves the animations on by the time since the last tick; stops the timer when nothing moves.
+[effects(heap_alloc, channel, ffi)]
+app_playback_tick([Lur mut] app) {
+  [f64] now{clock_ms()}
+  [mut] step{(now - app.lastTick) / 1000.0f64}
+  if(step < 0.0f64 || step > 0.25f64) {
+    step = 0.033f64
+  }
+  app.lastTick = now
+  app.now = now
+  [bool] playing{app.playback == PlaybackState.playing}
+  if(playing) {
+    app.spin = app.spin + step * 2.0f64 * 3.14159265f64 / 1.8f64
+    app.titleClock = app.titleClock + step
+  }
+  // The record slides out of its sleeve in 0.9 s once its album plays.
+  if(app.current >= 0 && app.vinylOut < 1.0f64) {
+    app.vinylOut = least(1.0f64, app.vinylOut + step / 0.9f64)
+  }
+  // The visualiser buttons fade in fast and out slowly (after half a second).
+  [bool] overArt{inside(app.pointerX, app.pointerY, 12.0f64, 38.0f64, 160.0f64, 160.0f64)}
+  if(overArt) {
+    app.artShown = least(1.0f64, app.artShown + step / 0.15f64)
+  } else {
+    if(app.artShown > 0.0f64) {
+      app.artShown = most(0.0f64, app.artShown - step / 1.4f64)
+    }
+  }
+  if(app.flash.count() > 0 && now > app.flashUntil) {
+    app.flash = String{}
+  }
+  // A source that is connecting shows it, and the switches of the settings window slide.
+  [bool mut] busy{false}
+  for([i32 mut] s{0}; s < app.sources.count(); ++s) {
+    if(app.sources[s].status == SourceStatus.connecting || app.sources[s].loading) {
+      busy = true
+    }
+    [f64 mut] target{0.0f64}
+    if(app.sources[s].on) {
+      target = 1.0f64
+    }
+    [f64] at{app.settings.switchGlide[s]}
+    if(!app.settings.isOpen()) {
+      app.settings.switchGlide[s] = target
+    } else {
+      if(at < target) {
+        app.settings.switchGlide[s] = least(target, at + step / 0.14f64)
+        busy = true
+      }
+      if(at > target) {
+        app.settings.switchGlide[s] = most(target, at - step / 0.14f64)
+        busy = true
+      }
+    }
+  }
+  // A sign-in to Plex shows that it is going on, and while the user is in the browser plex.tv is asked now and
+  // then whether they are through.
+  if(app.plexAuth.isBusy()) {
+    busy = true
+  }
+  if(app.plexAuth.phase == PlexSignPhase.probingServer && app.plexAuth.probeSince > 0.0f64 &&
+     now - app.plexAuth.probeSince > 700.0f64) {
+    // An address answered a while ago: a better one has had its moment.
+    app_plex_plexProbeSettle(app, true)
+  }
+  if(app.plexAuth.phase == PlexSignPhase.waitingBrowser) {
+    if(now > app.plexAuth.pinUntil) {
+      app_plex_plexSignFailed(app, stringFrom("That sign-in ran out of time."), stringFrom("Press Sign in to start again."))
+    } else {
+      if(!app.plexAuth.polling && now >= app.plexAuth.pollAt) {
+        app.plexAuth.polling = true
+        app_network_trackRequest(app, app_network_httpGet(app, plex_tv_url() + stringFrom("/api/v2/pins/") + own(app.plexAuth.pinId),
+                                         app.plexAuth.tvHeaders()), RequestKind.plexSignPoll,
+                          stringFromI32(app.plexAuth.run))
+      }
+    }
+  }
+  // The Plex server hears what plays of its tracks.
+  app_plex_plexReportTick(app)
+  [bool] animating{playing || (app.vinylOut < 1.0f64 && app.current >= 0) || (app.artShown > 0.0f64 && !overArt) ||
+                   app.flash.count() > 0 || app.playback == PlaybackState.loading || busy}
+  if(!animating && app.timerOn) {
+    app.timer.stop()
+    app.timerOn = false
+  }
+}
+
+[effects(heap_alloc)]
+app_playback_showFlash([Lur mut] app, [String copy] text) {
+  app.flash = text
+  app.flashUntil = clock_ms() + 2200.0f64
+  app_playback_ensureTimer(app)
+}
+
+// What the user thinks of a track, in half stars (0: not rated). A Plex track's rating is the server's; the
+// others are kept in Lur's own list.
+[i32 effects(heap_alloc)]
+app_playback_ratingOf([Lur] app, [i32] track) {
+  if(track < 0 || track >= app.library.tracks.count()) {
+    return(0)
+  }
+  if(app.library.tracks[track].source == SourceKind.plex) {
+    return(app.library.tracks[track].rating)
+  }
+  return(app.ratings.get(app.library.tracks[track].key.view()))
+}
+
+// Rates a track (0 takes its rating away). A Plex track's rating goes to its server, and comes back if the
+// server does not take it; another track's is written to ratings.tsv.
+[effects(heap_alloc, channel)]
+app_playback_setRating([Lur mut] app, [i32] track, [i32] halves) {
+  if(track < 0 || track >= app.library.tracks.count() || halves < 0 || halves > 10) {
+    return()
+  }
+  [String] key{app.library.tracks[track].key}
+  if(app.library.tracks[track].source == SourceKind.plex) {
+    [i32] before{app.library.tracks[track].rating}
+    app.library.tracks[track].rating = halves
+    [i32] staged{app.stagingLibrary.findTrack(key.view())}
+    if(staged >= 0) {
+      app.stagingLibrary.tracks[staged].rating = halves
+    }
+    // Plex counts to 10 as Lur does, and takes -1 for no rating.
+    [mut] sent{stringFromI32(halves)}
+    if(halves == 0) {
+      sent = stringFrom("-1")
+    }
+    [String] id{key.view().splitPart(stringFrom(":").view(), 1).toOwned()}
+    [mut] link{own(app.plexUrl) + stringFrom("/:/rate?key=")}
+    link = link + id
+    link.append("&identifier=com.plexapp.plugins.library&rating=")
+    link = link + sent
+    app.ratingSerial = app.ratingSerial + 1
+    [mut] note{own(key)}
+    note.append("|")
+    note = note + stringFromI32(before)
+    note.append("|")
+    note = note + stringFromI32(app.ratingSerial)
+    [u64] request{app_network_httpPut(app, link, app_network_plexHeaders(app), String{})}
+    if(request == 0) {
+      app.library.tracks[track].rating = before
+      [i32] stagedRevert{app.stagingLibrary.findTrack(key.view())}
+      if(stagedRevert >= 0) {
+        app.stagingLibrary.tracks[stagedRevert].rating = before
+      }
+      app.ratingFlash = app.now + 1500.0f64
+      return()
+    }
+    app_network_trackRequest(app, request, RequestKind.plexRating, note)
+    return()
+  }
+  app.ratings.set(key, halves)
+  app_playback_saveRatings(app)
+}
+
+// The server answered a rating (`note` is the track's key, what it was rated before, and which rating of this run
+// it was): one it did not take is put back, unless a later one is on its way.
+[effects(heap_alloc)]
+app_playback_ratingAnswer([Lur mut] app, [String] note, [bool] ok) {
+  if(ok) {
+    return()
+  }
+  [StringView] parts{note.view()}
+  [i32] serial{part_number(parts, 2)}
+  if(serial != app.ratingSerial) {
+    return()
+  }
+  [i32] track{app.library.findTrack(parts.splitPart(stringFrom("|").view(), 0))}
+  if(track >= 0) {
+    app.library.tracks[track].rating = part_number(parts, 1)
+    [i32] stagedKeep{app.stagingLibrary.findTrack(app.library.tracks[track].key.view())}
+    if(stagedKeep >= 0) {
+      app.stagingLibrary.tracks[stagedKeep].rating = part_number(parts, 1)
+    }
+  }
+  app.ratingFlash = app.now + 1500.0f64
+}
+
+[String effects(heap_alloc)]
+app_playback_ratingsPath([Lur] app) {
+  return(own(app.dataFolder) + stringFrom("/ratings.tsv"))
+}
+
+// Lur's own ratings, a line each: the half stars, a tab, the track's key. A track without a rating has no line.
+[effects(heap_alloc)]
+app_playback_saveRatings([Lur mut] app) {
+  ps_ui_write_text(app_playback_ratingsPath(app), app.ratings.formatTsv())
+}
+
+[effects(heap_alloc)]
+app_playback_loadRatings([Lur mut] app) {
+  app.ratings.parseTsv(ps_ui_read_text(app_playback_ratingsPath(app)).view())
+}

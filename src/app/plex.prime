@@ -1,0 +1,612 @@
+// Plex genres, playback timeline/scrobbling reporting, Plex sign-in flow, and Settings card drawing.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+//
+// A Plex server keeps the genres of music with its albums and its artists, and with a track only now and then,
+// so the list of a library's tracks names none. Lur reads the albums and the artists of each library as well
+// (/library/sections/N/all?type=9 and type=8, a page at a time), keeps their genres by the number the server
+// gives each, and a track takes its album's, or else its artist's.
+
+// The genres of an item of a Plex list: the tags of its Genre entries.
+[String effects(heap_alloc)]
+app_plex_plexTags([Lur] app, [Document] doc, [i32] node) {
+  return(plex_tags(doc, node))
+}
+
+// The genres kept for an album, or else for an artist; "" when the server named none for either (yet).
+[String effects(heap_alloc)]
+app_plex_plexGenreOf([Lur] app, [String] album, [String] artist) {
+  [mut] at{-1}
+  if(album.count() > 0) {
+    at = app.plexGenreAt.getOr(album.view(), -1)
+  }
+  if(at < 0 && artist.count() > 0) {
+    at = app.plexGenreAt.getOr(artist.view(), -1)
+  }
+  if(at < 0) {
+    return(String{})
+  }
+  return(app.plexGenreTexts[at])
+}
+
+// Asks for the albums (kind 9) or the artists (8) of library `shelf` from `start` on.
+[effects(heap_alloc, channel)]
+app_plex_plexAskGenres([Lur mut] app, [i32] shelf, [i32] kind, [i32] start) {
+  [String] key{plex_genres_page_key(app.plexRun, shelf, kind, start)}
+  [String] url{plex_genres_page_url(app.plexUrl, shelf, kind, start, page_size())}
+  app_library_paging_enqueue(app, RequestKind.plexGenresPage, key, url)
+}
+
+// A page of a library's albums or artists: their genres are kept, a full page has the next one asked for, and
+// after the last the tracks that are here already take theirs.
+[effects(heap_alloc, channel)]
+app_plex_plexGenrePage([Lur mut] app, [String] key, [bool] ok, [String] body) {
+  [StringView] parts{key.view()}
+  if(part_number(parts, 0) != app.plexRun || !ok) {
+    return()
+  }
+  [i32] shelf{part_number(parts, 1)}
+  [i32] kind{part_number(parts, 2)}
+  [i32] start{part_number(parts, 3)}
+  [Document] doc{parse(body.view())}
+  if(!doc.parsed()) {
+    return()
+  }
+  [i32] items{doc.get(doc.get(doc.root(), stringFrom("MediaContainer").view()), stringFrom("Metadata").view())}
+  [mut] node{doc.firstChild(items)}
+  [mut] count{0}
+  [mut] named{0}
+  while(node >= 0) {
+    [String] id{doc.text(doc.get(node, stringFrom("ratingKey").view())).toOwned()}
+    [String] genres{app_plex_plexTags(app, doc, node)}
+    if(id.count() > 0 && genres.count() > 0 && app.plexGenreAt.getOr(id.view(), -1) < 0) {
+      app.plexGenreAt.insert(id.view(), app.plexGenreTexts.count())
+      app.plexGenreTexts.push(genres)
+      named = named + 1
+    }
+    count = count + 1
+    node = doc.nextSibling(node)
+  }
+  if(app.tracing) {
+    [mut] line{stringFrom("plex genres: library ")}
+    line = line + stringFromI32(shelf)
+    line.append(", type ")
+    line = line + stringFromI32(kind)
+    line.append(", from ")
+    line = line + stringFromI32(start)
+    line.append(": ")
+    line = line + stringFromI32(named)
+    line.append(" of ")
+    line = line + stringFromI32(count)
+    line.append(" name a genre")
+    app_network_note(app, line)
+  }
+  if(count == page_size()) {
+    app_plex_plexAskGenres(app, shelf, kind, start + count)
+    return()
+  }
+  // The last page: the tracks that came before their album's or artist's genre take it now. Those still to
+  // come take it as they are read.
+  for([i32 mut] i{0}; i < app.stagingLibrary.tracks.count(); ++i) {
+    if(app.stagingLibrary.tracks[i].source == SourceKind.plex && app.stagingLibrary.tracks[i].genre.count() == 0) {
+      [String] found{app_plex_plexGenreOf(app, app.stagingLibrary.tracks[i].parentId, app.stagingLibrary.tracks[i].grandId)}
+      if(found.count() > 0) {
+        app.stagingLibrary.tracks[i].genre = found
+      }
+    }
+  }
+  for([i32 mut] i{0}; i < app.library.tracks.count(); ++i) {
+    if(app.library.tracks[i].source == SourceKind.plex && app.library.tracks[i].genre.count() == 0) {
+      [String] found{app_plex_plexGenreOf(app, app.library.tracks[i].parentId, app.library.tracks[i].grandId)}
+      if(found.count() > 0) {
+        app.library.tracks[i].genre = found
+      }
+    }
+  }
+}
+
+//
+// A Plex server keeps what its account has played: it counts the plays of a track and passes them on to what is
+// linked to it, such as Last.fm (the account's own link, or a scrobbler that watches the server). It learns of
+// playback from the player, as it does from Plex's own apps: a report when a track starts, pauses or stops, and
+// every ten seconds in between (POST /:/timeline, https://developer.plex.tv/pms/#tag/Timeline). What counts as a
+// play is the server's to decide. This is Lur's whole part in Last.fm, and there is nothing to set: sending plays
+// there itself would take an API key, which Last.fm has made only for paid accounts since December 2026.
+
+// Tells the server of the track `key`: its state, how far it is and how long,
+// and with a stop whether another track follows.
+[effects(heap_alloc, channel)]
+app_plex_plexTell([Lur mut] app, [String] key, [TimelineState] state, [f64] seconds, [f64] length, [bool] continuing) {
+  [String] id{key.view().splitPart(stringFrom(":").view(), 1).toOwned()}
+  if(id.count() == 0 || app.plexUrl.count() == 0) {
+    return()
+  }
+  [String] link{plex_timeline_url(app.plexUrl, id, state, seconds, length, continuing)}
+  // Who is playing, for the server's list of what plays now.
+  [String] headers{plex_timeline_headers(app_network_plexHeaders(app), app.plexAuth.client)}
+  // The answer to a stop is followed by a look at the track's count.
+  [mut] about{String{}}
+  if(state == TimelineState.stopped) {
+    about = key.view().toOwned()
+  }
+  app_network_trackRequest(app, app_network_httpPost(app, link, headers, String{}), RequestKind.plexTimeline, about)
+  app.toldAt = clock_ms()
+}
+
+// Each tick: what plays is compared with what the server was last told, and the server is told of a change at
+// once and of a track that goes on playing every ten seconds.
+[effects(heap_alloc, channel)]
+app_plex_plexReportTick([Lur mut] app) {
+  [mut] key{String{}}
+  [TimelineState mut] state{TimelineState.none}
+  if(app.current >= 0) {
+    [Track] track{app.library.tracks[app.current]}
+    if(track.source == SourceKind.plex) {
+      [bool] told{track.key.view().equals(app.toldKey.view()) && app.startSerial == app.toldSerial}
+      if(app.playback == PlaybackState.playing) {
+        state = TimelineState.playing
+      }
+      if(app.playback == PlaybackState.paused) {
+        state = TimelineState.paused
+        if(app.halted) {
+          state = TimelineState.stopped
+        }
+      }
+      // While a track that plays loads more (after a seek), nothing changes for the server.
+      if(app.playback == PlaybackState.loading && told) {
+        state = app.toldState
+      }
+      if(state != TimelineState.none) {
+        key = track.key
+      }
+    }
+  }
+  [bool] same{key.count() > 0 && key.view().equals(app.toldKey.view()) && app.startSerial == app.toldSerial}
+  // Another track, the same one from its start again, or none: the one the server was told of has stopped,
+  // at its end if it played out.
+  if(app.toldKey.count() > 0 && !same) {
+    if(app.toldState != TimelineState.stopped) {
+      [f64 mut] at{app.toldSeconds}
+      if(app.toldFinished && app.toldLength > 0.0f64) {
+        at = app.toldLength
+      }
+      [bool] follows{key.count() > 0 || app.playback == PlaybackState.loading}
+      app_plex_plexTell(app, app.toldKey, TimelineState.stopped, at, app.toldLength, follows)
+    }
+    app.toldKey = String{}
+    app.toldState = TimelineState.none
+  }
+  if(key.count() == 0) {
+    return()
+  }
+  if(!same) {
+    app.toldKey = key
+    app.toldSerial = app.startSerial
+    app.toldState = TimelineState.none
+    app.toldSeconds = 0.0f64
+    app.toldFinished = false
+  }
+  if(state == TimelineState.playing || state == TimelineState.paused) {
+    app.toldSeconds = app.audio.position()
+  }
+  app.toldLength = app.trackDuration()
+  if(state != app.toldState || (state == TimelineState.playing && clock_ms() - app.toldAt >= 10000.0f64)) {
+    [String] now{app.toldKey}
+    app_plex_plexTell(app, now, state, app.toldSeconds, app.toldLength, false)
+    app.toldState = state
+  }
+}
+
+// The server answered a report. After a stop it is asked how often the track has been played now.
+[effects(heap_alloc, channel)]
+app_plex_plexTold([Lur mut] app, [String] about, [i32] status) {
+  if(app.tracing) {
+    app_network_note(app, stringFrom("plex report: status ") + stringFromI32(status))
+  }
+  // Only a stop names its track.
+  if(status < 200 || status >= 300 || about.count() == 0) {
+    return()
+  }
+  [String] id{about.view().splitPart(stringFrom(":").view(), 1).toOwned()}
+  if(id.count() > 0) {
+    [String] link{plex_metadata_url(app.plexUrl, id)}
+    app_network_trackRequest(app, app_network_httpGet(app, link, app_network_plexHeaders(app)), RequestKind.plexMetadata, about)
+  }
+}
+
+// The server's word on a track after it was played: its count is the one Lur shows.
+[effects(heap_alloc)]
+app_plex_plexCounted([Lur mut] app, [String] about, [bool] ok, [String] body) {
+  [Document] doc{parse(body.view())}
+  [i32] at{app.library.findTrack(about.view())}
+  if(!ok || !doc.parsed() || at < 0) {
+    return()
+  }
+  [i32] items{doc.get(doc.get(doc.root(), stringFrom("MediaContainer").view()), stringFrom("Metadata").view())}
+  if(doc.count(items) > 0) {
+    [i32] viewCount{doc.asI32Or(doc.get(doc.at(items, 0), stringFrom("viewCount").view()), 0)}
+    app.library.tracks[at].plays = viewCount
+    [i32] stagedPlays{app.stagingLibrary.findTrack(app.library.tracks[at].key.view())}
+    if(stagedPlays >= 0) {
+      app.stagingLibrary.tracks[stagedPlays].plays = viewCount
+    }
+  }
+}
+
+// How often the Plex account has played the current track, ending at `right` on the line of the artist:
+// "42 plays". Returns the width it takes, 0 for a track that is not a Plex server's.
+[f64 effects(heap_alloc)]
+app_plex_drawPlays([Lur mut] app, [f64] right, [f64] baseline) {
+  if(app.current < 0) {
+    return(0.0f64)
+  }
+  [Track] track{app.library.tracks[app.current]}
+  if(track.source != SourceKind.plex || track.plays < 0) {
+    return(0.0f64)
+  }
+  [Painter] p{app.paint}
+  [String] text{counted(track.plays, stringFrom("play"), stringFrom("plays"))}
+  p.textRight(right, baseline, 11.5f64, 400, text_dim(), text)
+  return(p.width(11.5f64, 400, text) + 14.0f64)
+}
+
+//
+// Thin coordinators over `PlexAuthState` and the helpers in `src/sources/plex_auth.prime`.
+
+// Moves the sign-in to `phase`. While the user chooses a server the list lies where the card has its fields, so
+// the fields are off the window for that long.
+[effects(heap_alloc)]
+app_plex_setPlexSign([Lur mut] app, [PlexSignPhase] phase) {
+  [bool] listed{app.plexAuth.phase == PlexSignPhase.choosingServer}
+  [bool] choosing{phase == PlexSignPhase.choosingServer}
+  app.plexAuth.phase = phase
+  if(!app.settings.isOpen() || listed == choosing) {
+    return()
+  }
+  if(choosing) {
+    app.settings.paint.canvas.place(app.settings.field(1), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    app.settings.paint.canvas.place(app.settings.field(2), 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    app.settings.paint.canvas.focus()
+  } else {
+    app.settings.placeField(1)
+    app.settings.placeField(2)
+  }
+}
+
+// Starts a sign-in: asks plex.tv for a code.
+[effects(heap_alloc, channel)]
+app_plex_plexSignIn([Lur mut] app) {
+  app_library_paging_clearPlexShelves(app)
+  [bool] wasListed{app.plexAuth.phase == PlexSignPhase.choosingServer}
+  app.plexAuth.beginSignIn()
+  if(wasListed) {
+    app.plexAuth.phase = PlexSignPhase.choosingServer
+    app_plex_setPlexSign(app, PlexSignPhase.requestingPin)
+  }
+  app_network_httpSetTimeout(app, 10.0f64)
+  app_network_trackRequest(app, app_network_httpPost(app, plex_tv_url() + stringFrom("/api/v2/pins?strong=true"), app.plexAuth.tvHeaders(),
+                                  String{}), RequestKind.plexSignPin, stringFromI32(app.plexAuth.run))
+  app_network_httpSetTimeout(app, 30.0f64)
+  app_playback_ensureTimer(app)
+}
+
+// Gives the sign-in up; what is still on its way is ignored when it arrives.
+[effects(heap_alloc)]
+app_plex_plexSignCancel([Lur mut] app) {
+  [PlexSignPhase] prev{app.plexAuth.phase}
+  app.plexAuth.cancel()
+  if(app.settings.isOpen() && prev == PlexSignPhase.choosingServer) {
+    app.settings.placeField(1)
+    app.settings.placeField(2)
+  }
+}
+
+[effects(heap_alloc)]
+app_plex_plexSignFailed([Lur mut] app, [String copy] problem, [String copy] hint) {
+  [PlexSignPhase] prev{app.plexAuth.phase}
+  app.plexAuth.fail(problem, hint)
+  if(app.settings.isOpen() && prev == PlexSignPhase.choosingServer) {
+    app.settings.placeField(1)
+    app.settings.placeField(2)
+  }
+}
+
+// Opens Plex's sign-in page for the code in the browser.
+[effects(heap_alloc)]
+app_plex_plexOpenSignPage([Lur] app) {
+  open_url(plex_auth_url(app.plexAuth.client.view(), app.plexAuth.pinCode.view()))
+}
+
+// The user's choice among the account's servers (or the only one): finds an address of it that answers.
+[effects(heap_alloc, channel, ffi)]
+app_plex_plexChoose([Lur mut] app, [i32] index) {
+  [bool] wasListed{app.plexAuth.phase == PlexSignPhase.choosingServer}
+  if(!app.plexAuth.prepareProbe(index)) {
+    return()
+  }
+  if(app.settings.isOpen() && wasListed) {
+    app.settings.placeField(1)
+    app.settings.placeField(2)
+  }
+  // Every address is asked at once, so that one that does not answer costs no time.
+  app_network_httpSetTimeout(app, 6.0f64)
+  for([i32 mut] i{0}; i < app.plexAuth.probes.count(); ++i) {
+    [String] link{app.plexAuth.probes[i].link}
+    [mut] key{stringFromI32(app.plexAuth.run)}
+    key.append("|")
+    key = key + stringFromI32(i)
+    app_network_trackRequest(app, app_network_httpGet(app, link + stringFrom("/identity"), stringFrom("Accept: application/json")),
+                      RequestKind.plexSignProbe, key)
+  }
+  app_network_httpSetTimeout(app, 30.0f64)
+  app_plex_plexProbeSettle(app, false)
+  app_playback_ensureTimer(app)
+}
+
+// Decides among the addresses of the chosen server once enough is known: the best one that answered when every
+// better one has failed (or, with `hurry`, the best that answered so far); with none left, says so.
+[effects(heap_alloc, channel, ffi)]
+app_plex_plexProbeSettle([Lur mut] app, [bool] hurry) {
+  if(app.plexAuth.phase != PlexSignPhase.probingServer) {
+    return()
+  }
+  [i32] use{app.plexAuth.pickProbeWinner(hurry)}
+  if(use == -1) {
+    return()
+  }
+  if(use >= 0) {
+    // It answers: its address and its token become the source's, as if they had been typed.
+    [String] link{app.plexAuth.probes[use].link}
+    [String] token{app.plexAuth.servers[app.plexAuth.pick].token}
+    [String] name{app.plexAuth.servers[app.plexAuth.pick].name}
+    if(app.tracing) {
+      app_network_note(app, stringFrom("plex address ") + stringFromI32(use + 1) + stringFrom(" of ") +
+                stringFromI32(app.plexAuth.probes.count()) + stringFrom(" answered first"))
+    }
+    app_plex_plexSignCancel(app)
+    app.settings.draftPlexUrl = link
+    app.settings.draftPlexToken = token
+    app_settings_settingsConnect(app, 1)
+    app.sources[1].server = name
+    return()
+  }
+  [String] name{app.plexAuth.servers[app.plexAuth.pick].name}
+  [String] problem{stringFrom("Can’t reach ") + name + stringFrom(" from here.")}
+  if(app.plexAuth.servers.count() > 1) {
+    // There are others to try.
+    app.plexAuth.problem = problem
+    app.plexAuth.hint = String{}
+    app_plex_setPlexSign(app, PlexSignPhase.choosingServer)
+  } else {
+    app_plex_plexSignFailed(app, problem, stringFrom("It may be off, or its remote access may be."))
+  }
+}
+
+// An answer on the way through a sign-in: the code, whether the user is through, the account's servers,
+// and an address of a server.
+[effects(heap_alloc, channel, ffi)]
+app_plex_plexSignAnswer([Lur mut] app, [RequestKind] kind, [String] key, [bool] ok, [i32] status, [String] body) {
+  [String] run{stringFromI32(app.plexAuth.run)}
+  if(kind == RequestKind.plexSignProbe) {
+    // One of the chosen server's addresses answered or failed.
+    if(app.plexAuth.recordProbe(part_number(key.view(), 0), part_number(key.view(), 1), ok, clock_ms())) {
+      app_plex_plexProbeSettle(app, false)
+    }
+    return()
+  }
+  if(!key.view().equals(run.view())) {
+    return()
+  }
+  if(kind == RequestKind.plexSignPin) {
+    [Document] doc{parse(body.view())}
+    if(!ok || !doc.parsed()) {
+      if(status == 0) {
+        app_plex_plexSignFailed(app, stringFrom("Can’t reach plex.tv."), stringFrom("Check your internet connection."))
+      } else {
+        app_plex_plexSignFailed(app, stringFrom("Plex didn’t start a sign-in."),
+                            stringFrom("It replied with HTTP ") + stringFromI32(status) + stringFrom(". Try again."))
+      }
+      return()
+    }
+    app.plexAuth.pinId = doc.text(doc.get(doc.root(), stringFrom("id").view())).toOwned()
+    app.plexAuth.pinCode = doc.text(doc.get(doc.root(), stringFrom("code").view())).toOwned()
+    if(app.plexAuth.pinId.count() == 0 || app.plexAuth.pinCode.count() == 0) {
+      app_plex_plexSignFailed(app, stringFrom("Plex didn’t start a sign-in."), stringFrom("Its answer had no code. Try again."))
+      return()
+    }
+    [i32] life{doc.asI32Or(doc.get(doc.root(), stringFrom("expiresIn").view()), 900)}
+    app.plexAuth.pinUntil = clock_ms() + convert<f64>(life) * 1000.0f64
+    app.plexAuth.pollAt = clock_ms() + 1500.0f64
+    app_plex_setPlexSign(app, PlexSignPhase.waitingBrowser)
+    app_plex_plexOpenSignPage(app)
+  }
+  if(kind == RequestKind.plexSignPoll) {
+    app.plexAuth.polling = false
+    if(app.plexAuth.phase != PlexSignPhase.waitingBrowser) {
+      return()
+    }
+    if(status == 404) {
+      app_plex_plexSignFailed(app, stringFrom("That sign-in ran out of time."), stringFrom("Press Sign in to start again."))
+      return()
+    }
+    [Document] doc{parse(body.view())}
+    if(!ok || !doc.parsed()) {
+      // plex.tv was away this once.
+      app.plexAuth.pollAt = clock_ms() + 3000.0f64
+      return()
+    }
+    [String] token{doc.text(doc.get(doc.root(), stringFrom("authToken").view())).toOwned()}
+    if(token.count() == 0) {
+      app.plexAuth.pollAt = clock_ms() + 1200.0f64
+      return()
+    }
+    // Through: Lur comes forward again and asks for the account's servers.
+    app.plexAuth.accountToken = token
+    app_plex_setPlexSign(app, PlexSignPhase.fetchingServers)
+    if(app.settings.isOpen()) {
+      ps_ui_window_show(app.settings.window)
+    }
+    [mut] headers{app.plexAuth.tvHeaders()}
+    headers = headers + stringFrom("\nX-Plex-Token: ") + token
+    app_network_httpSetTimeout(app, 15.0f64)
+    app_network_trackRequest(app, app_network_httpGet(app, plex_tv_url() + stringFrom("/api/v2/resources?includeHttps=1&includeRelay=1"), headers),
+                      RequestKind.plexSignResources, run)
+    app_network_httpSetTimeout(app, 30.0f64)
+  }
+  if(kind == RequestKind.plexSignResources) {
+    [Document] doc{parse(body.view())}
+    if(!ok || !doc.parsed()) {
+      if(status == 0) {
+        app_plex_plexSignFailed(app, stringFrom("Can’t reach plex.tv."), stringFrom("Check your internet connection."))
+      } else {
+        app_plex_plexSignFailed(app, stringFrom("Plex didn’t list your servers."),
+                            stringFrom("It replied with HTTP ") + stringFromI32(status) + stringFrom(". Try again."))
+      }
+      return()
+    }
+    app.plexAuth.servers = plex_parse_servers(doc, app.plexAuth.accountToken)
+    if(app.plexAuth.servers.count() == 0) {
+      app_plex_plexSignFailed(app, stringFrom("No Plex Media Server on this account."),
+                          stringFrom("You’re signed in, but Plex lists no server."))
+      return()
+    }
+    if(app.plexAuth.servers.count() == 1) {
+      app_plex_plexChoose(app, 0)
+    } else {
+      app.plexAuth.listScroll = 0.0f64
+      app_plex_setPlexSign(app, PlexSignPhase.choosingServer)
+    }
+  }
+}
+
+// How much of the library source `s` gives: "143 tracks · 12 albums".
+[String effects(heap_alloc)]
+app_plex_sourceSummary([Lur] app, [i32] s) {
+  [mut] tracks{0}
+  [mut] albums{0}
+  if(s < app.sourceTracks.count()) {
+    tracks = app.sourceTracks[s]
+    albums = app.sourceAlbums[s]
+  }
+  [mut] out{counted(tracks, stringFrom("track"), stringFrom("tracks"))}
+  out.append(" · ")
+  out = out + counted(albums, stringFrom("album"), stringFrom("albums"))
+  return(out)
+}
+
+[effects(heap_alloc)]
+app_plex_drawSettings([Lur mut] app) {
+  [u64] lcd{app_playlists_lcd(app)}
+  app.settings.beginFrame()
+  app.settings.drawTitlebar(app.drawTrafficLights)
+  app.settings.drawLocalCard(app.musicFolder, app.sources[0].on, app.sources[0].status, app.sources[0].problem,
+                              app.scanned.count(), app_plex_sourceSummary(app, 0), lcd, app.now)
+  app_plex_drawServerCard(app, 1)
+  app_plex_drawServerCard(app, 2)
+  app.settings.drawFooter(lcd)
+}
+
+// The card of a server source (1 Plex, 2 Jellyfin): delegates drawing to `SettingsState`.
+[effects(heap_alloc)]
+app_plex_drawServerCard([Lur mut] app, [i32] s) {
+  [u64] lcd{app_playlists_lcd(app)}
+  [f64] extra{app.settings.plexExtra()}
+  [f64] top{settings_card_top(s, extra)}
+  [mut] savedUrl{app.jellyfinUrl}
+  [mut] savedSecret{app.jellyfinKey}
+  [mut] name{stringFrom("Jellyfin")}
+  [PlexSignPhase mut] sign{PlexSignPhase.idle}
+  [f64 mut] grown{0.0f64}
+  [mut] chosenServer{String{}}
+  if(s == 1) {
+    savedUrl = app.plexUrl
+    savedSecret = app.plexToken
+    name = stringFrom("Plex")
+    sign = app.plexAuth.phase
+    grown = extra
+    if(sign == PlexSignPhase.probingServer && app.plexAuth.pick >= 0 &&
+       app.plexAuth.pick < app.plexAuth.servers.count()) {
+      chosenServer = app.plexAuth.servers[app.plexAuth.pick].name
+    }
+  }
+  [bool] saved{savedUrl.count() > 0 && savedSecret.count() > 0}
+  app.settings.drawCard(s, top, 150.0f64 + grown, name, saved, app.sources[s].on, app.sources[s].status,
+                         s == 1 && app.plexAuth.isActive(), lcd, app.now)
+  if(sign == PlexSignPhase.choosingServer) {
+    app.plexAuth.listScroll = app.settings.drawServerList(top, app.plexAuth.servers, app.plexAuth.listScroll,
+                                                            app.plexAuth.problem, lcd, app.now)
+    return()
+  }
+  if(s == 1 && app.settings.plexRows > 0) {
+    app.settings.drawShelves(top, app.plexShelves, lcd)
+  }
+  app.settings.drawServerCardBody(s, top, grown, savedUrl, savedSecret, app.sources[s].on, app.sources[s].status,
+                                   app.sources[s].loading, app.sources[s].server, app.sources[s].problem,
+                                   app.sources[s].hint, app_plex_sourceSummary(app, s), app_plex_readingText(app, s),
+                                   app.plexShelves.count(), sign, app.plexAuth.problem, app.plexAuth.hint,
+                                   chosenServer, lcd, app.now)
+}
+
+// How far the reading of source `s` is: "Reading 12,400 of 48,213 tracks…".
+[String effects(heap_alloc)]
+app_plex_readingText([Lur] app, [i32] s) {
+  [mut] loaded{app.jellyfinLoaded}
+  [mut] total{app.jellyfinTotal}
+  if(s == 1) {
+    loaded = app_library_paging_plexLoadedCount(app)
+    total = app_library_paging_plexTotalCount(app)
+  }
+  [mut] out{stringFrom("Reading ")}
+  out = out + grouped_number(loaded)
+  if(total > 0) {
+    out.append(" of ")
+    out = out + grouped_number(total)
+  }
+  out.append(" tracks…")
+  return(out)
+}
+
+// The same as a share, for the narrow place in the player's sources: "Reading 26%".
+[String effects(heap_alloc)]
+app_plex_readingShare([Lur] app, [i32] s) {
+  [mut] loaded{app.jellyfinLoaded}
+  [mut] total{app.jellyfinTotal}
+  if(s == 1) {
+    loaded = app_library_paging_plexLoadedCount(app)
+    total = app_library_paging_plexTotalCount(app)
+  }
+  [mut] out{stringFrom("Reading…")}
+  if(total > 0) {
+    [i32 mut] share{loaded * 100 / total}
+    if(share > 99) {
+      share = 99
+    }
+    out = stringFrom("Reading ") + stringFromI32(share) + stringFrom("%")
+  }
+  return(out)
+}
+
+[effects(none)]
+app_plex_drawDashedFrame([Lur] app, [f64] x, [f64] y, [f64] width, [f64] height, [u64] color) {
+  [Painter] p{app.paint}
+  [f64 mut] at{0.0f64}
+  while(at < width) {
+    p.rect(x + at, y, least(6.0f64, width - at), 2.0f64, color)
+    p.rect(x + at, y + height - 2.0f64, least(6.0f64, width - at), 2.0f64, color)
+    at = at + 10.0f64
+  }
+  at = 0.0f64
+  while(at < height) {
+    p.rect(x, y + at, 2.0f64, least(6.0f64, height - at), color)
+    p.rect(x + width - 2.0f64, y + at, 2.0f64, least(6.0f64, height - at), color)
+    at = at + 10.0f64
+  }
+}

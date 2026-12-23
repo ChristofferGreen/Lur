@@ -35,6 +35,15 @@ import<"./domain/playback.prime">
 import<"./domain/ratings.prime">
 import<"./domain/session.prime">
 import<"./app.prime">
+import<"./app/layout.prime">
+import<"./app/playlists.prime">
+import<"./app/playback.prime">
+import<"./app/network.prime">
+import<"./app/library_paging.prime">
+import<"./app/persistence.prime">
+import<"./app/plex.prime">
+import<"./app/settings_controller.prime">
+import<"./app/loop.prime">
 import<"./ui/player_view.prime">
 import<"./ui/playlist_view.prime">
 import<"./ui/sources_view.prime">

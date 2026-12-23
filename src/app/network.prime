@@ -1,0 +1,520 @@
+// HTTP worker queue, source connection/scanning, index worker, artwork, and Now Playing sync.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+[effects(heap_alloc, channel, ffi)]
+app_network_drainNowPlayingCommands([Lur mut] app) {
+  [MediaKeyCommand mut] cmd{now_playing_poll_cmd()}
+  while(cmd != MediaKeyCommand.none) {
+    if(cmd == MediaKeyCommand.play) {
+      app_playback_playPressed(app)
+    }
+    if(cmd == MediaKeyCommand.pause) {
+      if(app_playlists_isPlaying(app)) {
+        app_playback_pausePressed(app)
+      }
+    }
+    if(cmd == MediaKeyCommand.toggle) {
+      if(app_playlists_isPlaying(app)) {
+        app_playback_pausePressed(app)
+      } else {
+        app_playback_playPressed(app)
+      }
+    }
+    if(cmd == MediaKeyCommand.next) {
+      app_playback_nextPressed(app)
+    }
+    if(cmd == MediaKeyCommand.previous) {
+      app_playback_previousPressed(app)
+    }
+    if(cmd == MediaKeyCommand.seek) {
+      app_playback_seekTo(app, now_playing_poll_seek())
+    }
+    cmd = now_playing_poll_cmd()
+  }
+}
+
+[effects(heap_alloc, ffi)]
+app_network_syncNowPlaying([Lur mut] app) {
+  [bool] hasTrack{app.current >= 0 && app.current < app.library.tracks.count()}
+  [bool] active{hasTrack && app.playback != PlaybackState.idle && app.playback != PlaybackState.ended &&
+                app.playback != PlaybackState.failed && !app.halted}
+  if(!active) {
+    if(app.npActive) {
+      now_playing_clear()
+      app.npActive = false
+      app.npTrack = -1
+      app.npSerial = -1
+      app.npPlaying = false
+      app.npDirty = false
+    }
+    return()
+  }
+  [bool] playing{app_playlists_isPlaying(app)}
+  if(app.npActive && !app.npDirty && app.npTrack == app.current && app.npSerial == app.startSerial &&
+     app.npPlaying == playing) {
+    return()
+  }
+  [Track] track{app.library.tracks[app.current]}
+  [mut] elapsed{app_playback_elapsed(app)}
+  if(elapsed < 0.0f64) {
+    elapsed = 0.0f64
+  }
+  now_playing_update(track.title, track.artist, track.album, track.duration, elapsed, playing)
+  app.npActive = true
+  app.npTrack = app.current
+  app.npSerial = app.startSerial
+  app.npPlaying = playing
+  app.npDirty = false
+}
+
+[effects(heap_alloc, channel)]
+app_network_drainArtResults([Lur mut] app) {
+  [bool mut] more{true}
+  while(more) {
+    pick(app.artDone.tryReceive()) {
+      none {
+        more = false
+      }
+      some(result) {
+        app_network_applyArtResult(app, result)
+      }
+    }
+  }
+}
+
+[effects(heap_alloc, channel)]
+app_network_applyArtResult([Lur mut] app, [ArtResult] result) {
+  [i32] album{app.library.findAlbum(result.albumKey.view())}
+  if(album < 0 || result.generation != app.artGeneration || app.library.albums[album].image != 0u64) {
+    if(result.imageHandle != 0u64) {
+      [Image] img{[handle] result.imageHandle}
+      img.free()
+    }
+    if(album >= 0 && result.generation == app.artGeneration) {
+      app.library.albums[album].imagePending = false
+    }
+    return()
+  }
+  app.library.albums[album].imagePending = false
+  if(result.needsDownload) {
+    [String] location{app.library.albums[album].artLocation}
+    if(location.view().startsWith(stringFrom("http").view())) {
+      [u64] request{app_network_httpDownload(app, location, String{}, app_network_coverCachePath(app, album))}
+      app_network_trackRequest(app, request, RequestKind.coverDownload, app.library.albums[album].key)
+    }
+    return()
+  }
+  if(result.imageHandle != 0u64) {
+    app_network_useCover(app, album, Image{[handle] result.imageHandle}, result.accent)
+  }
+}
+
+[effects(none)]
+app_network_useCover([Lur mut] app, [i32] album, [Image] image, [u64] accent) {
+  player_use_cover(app, album, image, accent)
+}
+
+[String effects(heap_alloc)]
+app_network_coverCachePath([Lur] app, [i32] album) {
+  return(player_cover_cache_path(app, album))
+}
+
+[effects(none)]
+app_network_httpSetTimeout([Lur mut] app, [f64] seconds) {
+  app.httpTimeoutMs = convert<i32>(seconds * 1000.0f64)
+}
+
+[u64 effects(heap_alloc, channel)]
+app_network_enqueueHttp([Lur mut] app, [String copy] method, [String copy] url, [String copy] headers, [String copy] body, [String copy] destPath, [bool] isDownload) {
+  [u64] id{app.nextHttpId}
+  app.nextHttpId = app.nextHttpId + 1u64
+  [HttpJob mut] job{HttpJob{}}
+  job.id = id
+  job.method = method
+  job.url = url
+  job.headers = headers
+  job.body = body
+  job.destPath = destPath
+  job.isDownload = isDownload
+  job.timeoutMs = app.httpTimeoutMs
+  if(!app.httpJobs.trySend(job)) {
+    return(0u64)
+  }
+  return(id)
+}
+
+[u64 effects(heap_alloc, channel)]
+app_network_httpGet([Lur mut] app, [String copy] url, [String copy] headers) {
+  return(app_network_enqueueHttp(app, stringFrom("GET"), url, headers, String{}, String{}, false))
+}
+
+[u64 effects(heap_alloc, channel)]
+app_network_httpPost([Lur mut] app, [String copy] url, [String copy] headers, [String copy] body) {
+  return(app_network_enqueueHttp(app, stringFrom("POST"), url, headers, body, String{}, false))
+}
+
+[u64 effects(heap_alloc, channel)]
+app_network_httpPut([Lur mut] app, [String copy] url, [String copy] headers, [String copy] body) {
+  return(app_network_enqueueHttp(app, stringFrom("PUT"), url, headers, body, String{}, false))
+}
+
+[u64 effects(heap_alloc, channel)]
+app_network_httpDownload([Lur mut] app, [String copy] url, [String copy] headers, [String copy] destPath) {
+  return(app_network_enqueueHttp(app, stringFrom("GET"), url, headers, String{}, destPath, true))
+}
+
+[effects(heap_alloc, channel, ffi)]
+app_network_drainHttpResults([Lur mut] app) {
+  [bool mut] more{true}
+  while(more) {
+    pick(app.httpResults.tryReceive()) {
+      none {
+        more = false
+      }
+      some(result) {
+        app_network_httpDone(app, result.id, result.status, result.body)
+      }
+    }
+  }
+}
+
+[effects(heap_alloc)]
+app_network_trackRequest([Lur mut] app, [u64] request, [RequestKind] kind, [String] key) {
+  if(request == 0) {
+    return()
+  }
+  app.requests.push(InFlightRequest{[handle] request, [kind] kind, [key] key})
+}
+
+[effects(heap_alloc, channel)]
+app_network_setSourceOn([Lur mut] app, [i32] s, [bool] on) {
+  app.sources[s].on = on
+  app.dirty = true
+  if(on) {
+    app.sources[s].listed = true
+    app_network_connectSource(app, s)
+    app.sourcesCollapsed = false
+  } else {
+    app.sources[s].status = SourceStatus.off
+    app.sources[s].loading = false
+    app_library_paging_endReading(app, s)
+    app.stagingLibrary.dropSource(source_of_code(s))
+    app_network_reindex(app)
+  }
+}
+
+// Reads a source again: scans the music folder, or asks the server for its music and playlists.
+[effects(heap_alloc, channel)]
+app_network_connectSource([Lur mut] app, [i32] s) {
+  app.sources[s].problem = String{}
+  app.sources[s].hint = String{}
+  app.sources[s].status = SourceStatus.connecting
+  app.sources[s].loading = false
+  app_library_paging_endReading(app, s)
+  app_playback_ensureTimer(app)
+  if(s == 0) {
+    [String] folder{local_folder_or_default(app.musicFolder)}
+    app.sources[0].server = folder_name(folder.view())
+    app.sources[0].serverMeta = stringFrom("Music folder")
+    app.scanned = vector<Track>()
+    app.scan = scan_media(folder)
+    if(app.scan == 0) {
+      app.sources[0].status = SourceStatus.offline
+      app.sources[0].problem = local_source_open_error(folder)
+    }
+  }
+  if(s == 1) {
+    if(app.plexUrl.count() == 0 || app.plexToken.count() == 0) {
+      app.sources[1].status = SourceStatus.offline
+      app.sources[1].server = stringFrom("No server")
+      app.sources[1].problem = stringFrom("Add your Plex server and token in Settings.")
+      return()
+    }
+    if(app.sources[1].server.count() == 0 || app.sources[1].server.view().equalsText("No server")) {
+      app.sources[1].server = host_of(app.plexUrl.view())
+    }
+    app.sources[1].serverMeta = stringFrom("Plex Media Server")
+    // The first question finds out whether the server is there: it does not wait long.
+    app_network_httpSetTimeout(app, 8.0f64)
+    app_network_trackRequest(app, app_network_httpGet(app, own(app.plexUrl) + stringFrom("/"), app_network_plexHeaders(app)), RequestKind.plexRoot, String{})
+    app_network_httpSetTimeout(app, 30.0f64)
+  }
+  if(s == 2) {
+    if(app.jellyfinUrl.count() == 0 || app.jellyfinKey.count() == 0) {
+      app.sources[2].status = SourceStatus.offline
+      app.sources[2].server = stringFrom("No server")
+      app.sources[2].problem = stringFrom("Add your Jellyfin server and API key in Settings.")
+      return()
+    }
+    if(app.sources[2].server.count() == 0 || app.sources[2].server.view().equalsText("No server")) {
+      app.sources[2].server = host_of(app.jellyfinUrl.view())
+    }
+    app.sources[2].serverMeta = stringFrom("Jellyfin")
+    app_network_httpSetTimeout(app, 8.0f64)
+    app_network_trackRequest(app, app_network_httpGet(app, own(app.jellyfinUrl) + stringFrom("/System/Info/Public"), app_network_jellyfinHeaders(app)),
+                      RequestKind.jellyfinInfo, String{})
+    app_network_trackRequest(app, app_network_httpGet(app, own(app.jellyfinUrl) + stringFrom("/Users/Me"), app_network_jellyfinHeaders(app)),
+                      RequestKind.jellyfinMe, String{})
+    app_network_httpSetTimeout(app, 30.0f64)
+  }
+}
+
+[String effects(heap_alloc)]
+app_network_plexHeaders([Lur] app) {
+  return(plex_headers(app.plexAuth.tvHeaders(), app.plexToken))
+}
+
+[String effects(heap_alloc)]
+app_network_jellyfinHeaders([Lur] app) {
+  return(jellyfin_headers(app.jellyfinKey))
+}
+
+[String effects(heap_alloc)]
+app_network_plexLink([Lur] app, [StringView] path) {
+  return(plex_link(app.plexUrl, app.plexToken, path))
+}
+
+[effects(heap_alloc)]
+app_network_scanFound([Lur mut] app, [String] record) {
+  [Track] track{track_from_record(record.view())}
+  if(track.title.count() > 0) {
+    app.scanned.push(track)
+  }
+}
+
+[effects(heap_alloc, channel)]
+app_network_scanDone([Lur mut] app) {
+  app.scan = 0
+  app.stagingLibrary.dropSource(SourceKind.local)
+  for([i32 mut] i{0}; i < app.scanned.count(); ++i) {
+    app.stagingLibrary.addTrack(app.scanned[i])
+  }
+  app.scanned = vector<Track>()
+  app.sources[0].status = SourceStatus.connected
+  app_network_reindex(app)
+}
+
+// After the library changed: offload indexing to the worker; retries on next drain if backpressured.
+[effects(heap_alloc, channel)]
+app_network_reindex([Lur mut] app) {
+  app.indexGen = app.indexGen + 1
+  app.indexPending = true
+  app_network_flushPendingIndex(app)
+}
+
+[effects(heap_alloc, channel)]
+app_network_flushPendingIndex([Lur mut] app) {
+  if(!app.indexPending) {
+    return()
+  }
+  [IndexJob mut] job{IndexJob{}}
+  job.generation = app.indexGen
+  job.tracks = app.stagingLibrary.tracks
+  if(app.indexJobs.trySend(job)) {
+    app.indexPending = false
+  }
+}
+
+[effects(heap_alloc, channel)]
+app_network_drainIndexResults([Lur mut] app) {
+  [bool mut] more{true}
+  while(more) {
+    pick(app.indexDone.tryReceive()) {
+      none {
+        more = false
+      }
+      some(result) {
+        app_network_applyIndexResult(app, result)
+      }
+    }
+  }
+  app_network_flushPendingIndex(app)
+}
+
+[effects(heap_alloc, channel)]
+app_network_applyIndexResult([Lur mut] app, [IndexResult] result) {
+  if(result.generation < app.indexGen) {
+    return()
+  }
+  [mut] currentKey{String{}}
+  if(app.current >= 0 && app.current < app.library.tracks.count()) {
+    currentKey = app.library.tracks[app.current].key
+  }
+  [Library mut] next{result.library}
+  // Preserve already-loaded cover handles, pending state, and accent colors by album key.
+  for([i32 mut] a{0}; a < next.albums.count(); ++a) {
+    [i32] was{app.library.findAlbum(next.albums[a].key.view())}
+    if(was >= 0) {
+      [Album] before{app.library.albums[was]}
+      next.albums[a].image = before.image
+      next.albums[a].imageTried = before.imageTried
+      next.albums[a].imagePending = before.imagePending
+      next.albums[a].accent = before.accent
+    }
+  }
+  app.library = next
+  app.sourceTracks = vector<i32>()
+  app.sourceAlbums = vector<i32>()
+  for([i32 mut] s{0}; s < source_count(); ++s) {
+    app.sourceTracks.push(0)
+    app.sourceAlbums.push(0)
+  }
+  for([i32 mut] i{0}; i < app.library.tracks.count(); ++i) {
+    [i32] code{source_code(app.library.tracks[i].source)}
+    app.sourceTracks[code] = app.sourceTracks[code] + 1
+  }
+  for([i32 mut] i{0}; i < app.library.albums.count(); ++i) {
+    [i32] code{source_code(app.library.albums[i].source)}
+    app.sourceAlbums[code] = app.sourceAlbums[code] + 1
+  }
+  app_playlists_resolveEntries(app)
+  app.current = -1
+  if(currentKey.count() > 0) {
+    app.current = app.library.findTrack(currentKey.view())
+  }
+  if(app.current < 0 && app.resumeKey.count() > 0 && app.playback == PlaybackState.idle) {
+    // The track the last run left is in the library now: it is shown, ready to go on where it was.
+    [i32] found{app.library.findTrack(app.resumeKey.view())}
+    if(found >= 0) {
+      app.current = found
+      app.resumeKey = String{}
+      app_playback_loadWaveform(app)
+      app_playback_ensureTimer(app)
+    }
+  }
+  if(app.pq.playingList.count() > 0) {
+    app_playlists_refreshQueue(app)
+  }
+}
+
+// A line of the trace (see `tracing`): the milliseconds since launch, then `text`.
+[effects(heap_alloc)]
+app_network_note([Lur mut] app, [String] text) {
+  if(!app.tracing) {
+    return()
+  }
+  [mut] line{stringFromI32(convert<i32>(clock_ms() - app.traceStart))}
+  line.append(" ms  ")
+  line = line + text
+  line.append("\n")
+  app.traceText = own(app.traceText) + line
+  ps_ui_write_text(own(app.dataFolder) + stringFrom("/trace.txt"), app.traceText)
+}
+
+// An HTTP request ended: which one it was says what the body holds.
+[effects(heap_alloc, channel, ffi)]
+app_network_httpDone([Lur mut] app, [u64] request, [i32] status, [String] body) {
+  [f64] began{clock_ms()}
+  app_network_httpAnswer(app, request, status, body)
+  if(app.tracing) {
+    [mut] line{stringFrom("answer ") + own(app.lastKind)}
+    line.append(": status ")
+    line = line + stringFromI32(status)
+    line.append(", ")
+    line = line + stringFromI32(body.count())
+    line.append(" bytes, handled in ")
+    line = line + stringFromI32(convert<i32>(clock_ms() - began))
+    line.append(" ms")
+    app_network_note(app, line)
+  }
+}
+
+[effects(heap_alloc, channel, ffi)]
+app_network_httpAnswer([Lur mut] app, [u64] request, [i32] status, [String] body) {
+  [mut] at{-1}
+  for([i32 mut] i{0}; i < app.requests.count(); ++i) {
+    if(app.requests[i].handle == request) {
+      at = i
+    }
+  }
+  if(at < 0) {
+    return()
+  }
+  [RequestKind] kind{app.requests[at].kind}
+  [String] key{app.requests[at].key}
+  app.lastKind = stringFromI32(request_kind_code(kind))
+  [vector<InFlightRequest> mut] kept{vector<InFlightRequest>()}
+  for([i32 mut] i{0}; i < app.requests.count(); ++i) {
+    if(i != at) {
+      kept.push(app.requests[i])
+    }
+  }
+  app.requests = kept
+  [bool] ok{status >= 200 && status < 300}
+  if(kind == RequestKind.plexRating) {
+    app_playback_ratingAnswer(app, key, ok)
+    return()
+  }
+  if(kind == RequestKind.plexTimeline) {
+    app_plex_plexTold(app, key, status)
+    return()
+  }
+  if(kind == RequestKind.plexMetadata) {
+    app_plex_plexCounted(app, key, ok, body)
+    return()
+  }
+  if(kind == RequestKind.coverDownload) {
+    // A cover arrived in the cache: ask the artwork worker to decode it off the UI thread.
+    [i32] album{app.library.findAlbum(key.view())}
+    if(ok && album >= 0) {
+      [ArtJob mut] job{ArtJob{}}
+      job.albumKey = app.library.albums[album].key
+      job.artLocation = app.library.albums[album].artLocation
+      job.cachePath = app_network_coverCachePath(app, album)
+      job.generation = app.artGeneration
+      job.isRemote = true
+      job.cacheOnly = true
+      if(!app.artJobs.trySend(job)) {
+        app.library.albums[album].imageTried = false
+        app.library.albums[album].imagePending = false
+      } else {
+        app.library.albums[album].imagePending = true
+      }
+    }
+    return()
+  }
+  if(request_kind_is_plex_sign(kind)) {
+    app_plex_plexSignAnswer(app, kind, key, ok, status, body)
+    return()
+  }
+  [bool] job{request_kind_is_job(kind)}
+  if(job) {
+    app.jobs.flying = app.jobs.flying - 1
+  }
+  if(kind == RequestKind.plexGenresPage) {
+    app_plex_plexGenrePage(app, key, ok, body)
+  }
+  if(kind == RequestKind.plexLibraryPage || kind == RequestKind.plexPlaylistPage || kind == RequestKind.plexShelfCount) {
+    app_library_paging_plexPage(app, kind, key, ok, status, body)
+  } else {
+    if(kind == RequestKind.jellyfinLibraryPage || kind == RequestKind.jellyfinPlaylistPage) {
+      app_library_paging_jellyfinPage(app, kind, key, ok, status, body)
+    } else {
+      if(request_kind_is_plex_answer(kind)) {
+        app_library_paging_plexAnswer(app, kind, key, ok, status, body)
+      }
+      if(request_kind_is_jellyfin_answer(kind)) {
+        app_library_paging_jellyfinAnswer(app, kind, key, ok, status, body)
+      }
+    }
+  }
+  if(job) {
+    app_library_paging_pumpJobs(app)
+  }
+}
+
+// The Plex libraries changed (which there are, or how much they hold): lays their chips out in the settings
+// window, in as many rows as they need, and when that changes the card's height the window and the fields under
+// it follow. A server with one music library has nothing to choose, and shows no row.
+[effects(heap_alloc)]
+app_network_settingsLaidOut([Lur mut] app) {
+  app.settings.layoutChips(app.plexShelves, !app.plexAuth.isActive())
+}

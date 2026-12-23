@@ -1,0 +1,299 @@
+// Lookups, playlist entries, queue refresh, and playlist CRUD.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+[i32 effects(heap_alloc)]
+app_playlists_playlistIndex([Lur] app, [StringView] id) {
+  [mut] found{-1}
+  for([i32 mut] i{0}; i < app.playlists.count() && found < 0; ++i) {
+    if(app.playlists[i].id.view().equals(id)) {
+      found = i
+    }
+  }
+  return(found)
+}
+
+[i32 effects(heap_alloc)]
+app_playlists_shownIndex([Lur] app) {
+  return(app_playlists_playlistIndex(app, app.shown.view()))
+}
+
+[bool effects(heap_alloc)]
+app_playlists_shownIsPlaying([Lur] app) {
+  return(app.shown.count() > 0 && app.pq.isPlayingList(app.shown.view()))
+}
+
+[bool effects(heap_alloc)]
+app_playlists_isOpen([Lur] app, [String] key) {
+  [mut] found{false}
+  for([i32 mut] i{0}; i < app.openKeys.count() && !found; ++i) {
+    if(app.openKeys[i].view().equals(key.view())) {
+      found = true
+    }
+  }
+  return(found)
+}
+
+[effects(heap_alloc)]
+app_playlists_setOpen([Lur mut] app, [String] key, [bool] open) {
+  [vector<String> mut] kept{vector<String>()}
+  for([i32 mut] i{0}; i < app.openKeys.count(); ++i) {
+    if(!app.openKeys[i].view().equals(key.view())) {
+      kept.push(app.openKeys[i])
+    }
+  }
+  if(open) {
+    kept.push(key)
+  }
+  app.openKeys = kept
+}
+
+[effects(heap_alloc)]
+app_playlists_toggleOpen([Lur mut] app, [String] key) {
+  app_playlists_setOpen(app, key, !app_playlists_isOpen(app, key))
+}
+
+// The album of the playing track (or of the first track of the shown playlist), -1 for none.
+[i32 effects(heap_alloc)]
+app_playlists_currentAlbum([Lur] app) {
+  if(app.current >= 0 && app.current < app.library.tracks.count()) {
+    return(app.library.tracks[app.current].albumIndex)
+  }
+  return(-1)
+}
+
+[u64 effects(heap_alloc)]
+app_playlists_accent([Lur] app) {
+  [i32] album{app_playlists_currentAlbum(app)}
+  if(album >= 0) {
+    return(app.library.albums[album].accent)
+  }
+  return(0x8e94a0ffu64)
+}
+
+[u64 effects(heap_alloc)]
+app_playlists_lcd([Lur] app) {
+  return(lcd_of(app_playlists_accent(app)))
+}
+
+[bool effects(none)]
+app_playlists_isPlaying([Lur] app) {
+  return(app.playback == PlaybackState.playing || app.playback == PlaybackState.loading)
+}
+
+// Points every playlist entry at its track or album in the library as it is now.
+[effects(heap_alloc)]
+app_playlists_resolveEntries([Lur mut] app) {
+  for([i32 mut] i{0}; i < app.entries.count(); ++i) {
+    if(app.entries[i].isAlbum) {
+      app.entries[i].index = app.library.findAlbum(app.entries[i].ref.view())
+    } else {
+      app.entries[i].index = app.library.findTrack(app.entries[i].ref.view())
+    }
+  }
+}
+
+// The tracks of playlist `id` in order: an album entry gives all its tracks.
+[vector<i32> effects(heap_alloc)]
+app_playlists_flatTracks([Lur] app, [StringView] id) {
+  [vector<i32> mut] out{vector<i32>()}
+  for([i32 mut] i{0}; i < app.entries.count(); ++i) {
+    if(app.entries[i].playlist.view().equals(id) && app.entries[i].index >= 0) {
+      if(app.entries[i].isAlbum) {
+        [i32] album{app.entries[i].index}
+        for([i32 mut] k{0}; k < app.library.albums[album].count; ++k) {
+          out.push(app.library.trackOf(album, k))
+        }
+      } else {
+        out.push(app.entries[i].index)
+      }
+    }
+  }
+  return(out)
+}
+
+[f64 effects(heap_alloc)]
+app_playlists_tracksDuration([Lur] app, [vector<i32>] tracks) {
+  [f64 mut] total{0.0f64}
+  for([i32 mut] i{0}; i < tracks.count(); ++i) {
+    total = total + app.library.tracks[tracks[i]].duration
+  }
+  return(total)
+}
+
+[String effects(heap_alloc)]
+app_playlists_newPlaylistId([Lur] app) {
+  [mut] number{app.playlists.count() + 1}
+  [mut] id{stringFrom("local-")}
+  id = id + stringFromI32(number)
+  while(app_playlists_playlistIndex(app, id.view()) >= 0) {
+    number = number + 1
+    id = stringFrom("local-") + stringFromI32(number)
+  }
+  return(id)
+}
+
+[effects(heap_alloc)]
+app_playlists_addEntry([Lur mut] app, [String copy] playlist, [bool] isAlbum, [String copy] ref) {
+  [mut] entry{PlaylistEntry{}}
+  entry.playlist = playlist
+  entry.isAlbum = isAlbum
+  entry.ref = ref
+  if(isAlbum) {
+    entry.index = app.library.findAlbum(ref.view())
+  } else {
+    entry.index = app.library.findTrack(ref.view())
+  }
+  app.entries.push(entry)
+  app.dirty = true
+}
+
+// An entry of a server's playlist: nothing of it is Lur's to save.
+[effects(heap_alloc)]
+app_playlists_addServerEntry([Lur mut] app, [String copy] playlist, [String copy] ref) {
+  [mut] entry{PlaylistEntry{}}
+  entry.playlist = playlist
+  entry.isAlbum = false
+  entry.ref = ref
+  entry.index = app.library.findTrack(ref.view())
+  app.entries.push(entry)
+}
+
+// After the shown playlist's entries changed: the queue follows when it is the playing one.
+[effects(heap_alloc)]
+app_playlists_refreshQueue([Lur mut] app) {
+  if(app.pq.playingList.count() == 0) {
+    return()
+  }
+  [bool] keepWhenMissing{app.current < 0 && app.resumeKey.count() > 0}
+  app.pq.adjustAfterQueueChange(app_playlists_flatTracks(app, app.pq.playingList.view()), app.current, keepWhenMissing)
+}
+
+[effects(heap_alloc)]
+app_playlists_newPlaylist([Lur mut] app) {
+  [mut] playlist{Playlist{}}
+  playlist.id = app_playlists_newPlaylistId(app)
+  playlist.name = stringFrom("New Playlist")
+  [mut] number{2}
+  while(app_playlists_nameTaken(app, playlist.name.view())) {
+    playlist.name = stringFrom("New Playlist ") + stringFromI32(number)
+    number = number + 1
+  }
+  app.shown = playlist.id
+  app.playlists.push(playlist)
+  app.listScroll = 0.0f64
+  app_playlists_startRename(app)
+  app.dirty = true
+}
+
+[bool effects(heap_alloc)]
+app_playlists_nameTaken([Lur] app, [StringView] name) {
+  [mut] taken{false}
+  for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+    if(app.playlists[i].name.view().equalsIgnoreAsciiCase(name)) {
+      taken = true
+    }
+  }
+  return(taken)
+}
+
+[effects(heap_alloc)]
+app_playlists_startRename([Lur mut] app) {
+  [i32] at{app_playlists_shownIndex(app)}
+  if(at < 0) {
+    return()
+  }
+  app.renameText = app.playlists[at].name
+  app.focus = InputFocus.rename
+  app.menuOpen = false
+}
+
+[effects(heap_alloc)]
+app_playlists_commitRename([Lur mut] app) {
+  [i32] at{app_playlists_shownIndex(app)}
+  [String] name{app.renameText.view().trim().toOwned()}
+  if(at >= 0 && name.count() > 0) {
+    app.playlists[at].name = name
+    app.dirty = true
+  }
+  app.focus = InputFocus.none
+}
+
+[effects(heap_alloc)]
+app_playlists_duplicatePlaylist([Lur mut] app) {
+  [i32] at{app_playlists_shownIndex(app)}
+  if(at < 0) {
+    return()
+  }
+  [mut] copy{Playlist{}}
+  copy.id = app_playlists_newPlaylistId(app)
+  copy.name = own(app.playlists[at].name) + stringFrom(" copy")
+  [i32] count{app.entries.count()}
+  for([i32 mut] i{0}; i < count; ++i) {
+    if(app.entries[i].playlist.view().equals(app.shown.view())) {
+      [PlaylistEntry mut] entry{app.entries[i]}
+      entry.playlist = copy.id
+      app.entries.push(entry)
+    }
+  }
+  app.shown = copy.id
+  [String] copyName{copy.name}
+  app.playlists.push(copy)
+  app_playback_showFlash(app, stringFrom("Duplicated as “") + copyName + stringFrom("”"))
+  app.dirty = true
+}
+
+[effects(heap_alloc)]
+app_playlists_deletePlaylist([Lur mut] app) {
+  [i32] at{app_playlists_shownIndex(app)}
+  if(at < 0) {
+    return()
+  }
+  [String] id{app.shown}
+  [String] name{app.playlists[at].name}
+  [vector<PlaylistEntry> mut] keptEntries{vector<PlaylistEntry>()}
+  for([i32 mut] i{0}; i < app.entries.count(); ++i) {
+    if(!app.entries[i].playlist.view().equals(id.view())) {
+      keptEntries.push(app.entries[i])
+    }
+  }
+  app.entries = keptEntries
+  [vector<Playlist> mut] keptLists{vector<Playlist>()}
+  for([i32 mut] i{0}; i < app.playlists.count(); ++i) {
+    if(i != at) {
+      keptLists.push(app.playlists[i])
+    }
+  }
+  app.playlists = keptLists
+  if(app.pq.playingList.view().equals(id.view())) {
+    app.pq.clear()
+  }
+  app.shown = String{}
+  if(app.playlists.count() > 0) {
+    app.shown = app.playlists[0].id
+  }
+  app_playback_showFlash(app, stringFrom("Deleted “") + name + stringFrom("”"))
+  app.dirty = true
+}
+
+// Removes the entry `entry` of the shown playlist; playback keeps pointing at the same music.
+[effects(heap_alloc)]
+app_playlists_removeEntry([Lur mut] app, [i32] entry) {
+  [vector<PlaylistEntry> mut] kept{vector<PlaylistEntry>()}
+  for([i32 mut] i{0}; i < app.entries.count(); ++i) {
+    if(i != entry) {
+      kept.push(app.entries[i])
+    }
+  }
+  app.entries = kept
+  app.listSelection = String{}
+  app_playlists_refreshQueue(app)
+  app.dirty = true
+}

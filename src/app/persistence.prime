@@ -1,0 +1,244 @@
+// Playlists, preferences, credentials, and session persistence.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+import /std/sync/*
+
+[String effects(heap_alloc)]
+app_persistence_playlistsPath([Lur] app) {
+  return(own(app.dataFolder) + stringFrom("/playlists.tsv"))
+}
+
+// Lur's own playlists, one line each, then their entries: "P\tid\tname" and "E\tplaylist\tA|T\tkey".
+[effects(heap_alloc)]
+app_persistence_savePlaylists([Lur mut] app) {
+  ps_ui_write_text(app_persistence_playlistsPath(app), format_playlists_tsv(app.playlists, app.entries))
+}
+
+[effects(heap_alloc)]
+app_persistence_loadPlaylists([Lur mut] app) {
+  parse_playlists_tsv(ps_ui_read_text(app_persistence_playlistsPath(app)).view(), app.playlists, app.entries)
+}
+
+[effects(heap_alloc)]
+app_persistence_savePreferences([Lur mut] app) {
+  ps_ui_pref_set_int("volume", convert<i32>(app.volume * 100.0f64 + 0.5f64))
+  ps_ui_pref_set_bool("shuffle", app.pq.shuffle)
+  ps_ui_pref_set_bool("repeat", app.pq.repeatOn)
+  ps_ui_pref_set_bool("playlistOpen", app.libOpen)
+  ps_ui_pref_set_int("openHeight", convert<i32>(app.openHeight))
+  ps_ui_pref_set_int("sourcesHeight", convert<i32>(app.navHeight))
+  ps_ui_pref_set_bool("sourcesCollapsed", app.sourcesCollapsed)
+  ps_ui_pref_set_int("visualiser", app.vizMode)
+  app.seekBar.savePreferences()
+  ps_ui_pref_set_bool("sourceLocal", app.sources[0].on)
+  ps_ui_pref_set_bool("sourcePlex", app.sources[1].on)
+  ps_ui_pref_set_bool("sourceJellyfin", app.sources[2].on)
+  ps_ui_pref_set_bool("listLocal", app.sources[0].listed)
+  ps_ui_pref_set_bool("listPlex", app.sources[1].listed)
+  ps_ui_pref_set_bool("listJellyfin", app.sources[2].listed)
+  ps_ui_pref_list_clear("shownPlaylist")
+  ps_ui_pref_list_add("shownPlaylist", app.shown)
+}
+
+[effects(heap_alloc)]
+app_persistence_saveIfChanged([Lur mut] app) {
+  if(!app.dirty) {
+    return()
+  }
+  app.dirty = false
+  app_persistence_savePlaylists(app)
+  app_persistence_savePreferences(app)
+}
+
+// Whether every source that is on has been read: nothing connecting, nothing still arriving.
+[bool effects(none)]
+app_persistence_settled([Lur] app) {
+  [mut] still{app.jobs.isBusy()}
+  for([i32 mut] s{0}; s < app.sources.count(); ++s) {
+    if(app.sources[s].on && (app.sources[s].status == SourceStatus.connecting || app.sources[s].loading)) {
+      still = true
+    }
+  }
+  return(!still)
+}
+
+[String effects(heap_alloc)]
+app_persistence_sessionPath([Lur] app) {
+  return(own(app.dataFolder) + stringFrom("/session.tsv"))
+}
+
+// The session as session.tsv holds it, a line a thing, tabs between its parts:
+//   playing  <playlist id>  <place in it>  <milliseconds into the track>  <track key>
+//   list     <scroll>  <selected row>          nav  <scroll>  <selected item>
+//   source   <code>  <playlists open>  <albums open>  <artists open>  <album range>  <artist range>
+//   open     <key of an open row>
+// What is shown, the window and the switches are preferences (see `savePreferences`).
+[String effects(heap_alloc)]
+app_persistence_sessionText([Lur] app, [bool] exact) {
+  [SessionSnapshot mut] snap{SessionSnapshot{}}
+  snap.playingList = app.pq.playingList
+  snap.position = app.pq.position
+  snap.resumeKey = app.resumeKey
+  snap.resumeSeconds = app.resumeSeconds
+  if(app.current >= 0 && app.current < app.library.tracks.count()) {
+    snap.resumeKey = app.library.tracks[app.current].key
+    snap.resumeSeconds = app_playback_elapsed(app)
+    if(app.playback == PlaybackState.playing && !exact) {
+      // Playing moves it all the time: every five seconds is often enough to write it down.
+      snap.resumeSeconds = round_down(snap.resumeSeconds / 5.0f64) * 5.0f64
+    }
+    if(app.playback == PlaybackState.ended || app.playback == PlaybackState.loading) {
+      snap.resumeSeconds = app.pendingSeek
+    }
+  }
+  snap.listScroll = app.listScroll
+  if(app.wantListScroll > 0.0f64) {
+    snap.listScroll = app.wantListScroll
+  }
+  snap.listSelection = app.listSelection
+  snap.navScroll = app.navScroll
+  if(app.wantNavScroll > 0.0f64) {
+    snap.navScroll = app.wantNavScroll
+  }
+  snap.navSelection = app.navSelection
+  for([i32 mut] s{0}; s < app.sources.count(); ++s) {
+    [mut] src{SessionSourceState{}}
+    src.index = s
+    src.playlistsOpen = app.sources[s].playlistsOpen
+    src.albumsOpen = app.sources[s].albumsOpen
+    src.artistsOpen = app.sources[s].artistsOpen
+    src.albumFrom = app.sources[s].albumFrom
+    src.albumTo = app.sources[s].albumTo
+    src.artistFrom = app.sources[s].artistFrom
+    src.artistTo = app.sources[s].artistTo
+    snap.sources.push(src)
+  }
+  snap.openKeys = app.openKeys
+  return(format_session_tsv(snap))
+}
+
+// Writes the session if it changed, at most once a second (`now` writes it whatever the time, for the end of
+// the run).
+[effects(heap_alloc)]
+app_persistence_saveSession([Lur mut] app, [bool] now) {
+  [f64] time{clock_ms()}
+  if(!now && time - app.sessionSavedAt < 1000.0f64) {
+    return()
+  }
+  [String] text{app_persistence_sessionText(app, now)}
+  if(text.view().equals(app.sessionSaved.view())) {
+    return()
+  }
+  ps_ui_write_text(app_persistence_sessionPath(app), text)
+  app.sessionSaved = text
+  app.sessionSavedAt = time
+}
+
+[effects(heap_alloc)]
+app_persistence_loadSession([Lur mut] app) {
+  [SessionSnapshot] snap{parse_session_tsv(ps_ui_read_text(app_persistence_sessionPath(app)).view(), app.shown.view())}
+  if(snap.hasPlaying) {
+    app.pq.playingList = snap.playingList
+    app.pq.position = snap.position
+    app.resumeSeconds = snap.resumeSeconds
+    app.resumeKey = snap.resumeKey
+  }
+  if(snap.hasList) {
+    app.wantListScroll = snap.listScroll
+    if(app.shown.view().startsWith(stringFrom("local-").view())) {
+      app.listSelection = snap.listSelection
+    }
+  }
+  if(snap.hasNav) {
+    app.wantNavScroll = snap.navScroll
+    app.navSelection = snap.navSelection
+  }
+  for([i32 mut] i{0}; i < snap.sources.count(); ++i) {
+    [i32] s{snap.sources[i].index}
+    if(s >= 0 && s < app.sources.count()) {
+      app.sources[s].playlistsOpen = snap.sources[i].playlistsOpen
+      app.sources[s].albumsOpen = snap.sources[i].albumsOpen
+      app.sources[s].artistsOpen = snap.sources[i].artistsOpen
+      app.sources[s].albumFrom = snap.sources[i].albumFrom
+      app.sources[s].albumTo = snap.sources[i].albumTo
+      app.sources[s].artistFrom = snap.sources[i].artistFrom
+      app.sources[s].artistTo = snap.sources[i].artistTo
+    }
+  }
+  for([i32 mut] i{0}; i < snap.openKeys.count(); ++i) {
+    app.openKeys.push(snap.openKeys[i])
+  }
+}
+
+[String effects(heap_alloc, ffi)]
+app_persistence_loadCredential([Lur] app, [string] account, [String copy] legacyPref) {
+  [String] service{stringFrom("com.christoffergreen.lur")}
+  [String] accountStr{stringFrom(account)}
+  [String] stored{keychain_get(service, accountStr)}
+  if(stored.count() > 0) {
+    return(stored)
+  }
+  if(legacyPref.count() > 0 && !keychain_is_stub()) {
+    if(keychain_set(service, accountStr, legacyPref)) {
+      ps_ui_pref_list_clear(account)
+    }
+  }
+  return(legacyPref)
+}
+
+[String effects(heap_alloc, ffi)]
+app_persistence_persistCredential([Lur] app, [string] account, [String copy] secret) {
+  [String] service{stringFrom("com.christoffergreen.lur")}
+  [String] accountStr{stringFrom(account)}
+  if(secret.count() == 0) {
+    keychain_delete(service, accountStr)
+    return(String{})
+  }
+  if(!keychain_is_stub() && keychain_set(service, accountStr, secret)) {
+    return(String{})
+  }
+  return(secret)
+}
+
+[effects(heap_alloc, ffi)]
+app_persistence_saveTextPrefs([Lur] app) {
+  [String] plexPref{app_persistence_persistCredential(app, "plexToken", app.plexToken)}
+  [String] jellyfinPref{app_persistence_persistCredential(app, "jellyfinKey", app.jellyfinKey)}
+  save_text_prefs(app.musicFolder, app.plexUrl, plexPref, app.jellyfinUrl, jellyfinPref)
+}
+
+[effects(heap_alloc, ffi)]
+app_persistence_loadPreferences([Lur mut] app) {
+  app.volume = convert<f64>(ps_ui_pref_get_int("volume", 72)) / 100.0f64
+  app.pq.shuffle = ps_ui_pref_get_bool("shuffle", false)
+  app.pq.repeatOn = ps_ui_pref_get_bool("repeat", false)
+  app.libOpen = ps_ui_pref_get_bool("playlistOpen", true)
+  app.openHeight = most(560.0f64, convert<f64>(ps_ui_pref_get_int("openHeight", 900)))
+  app.navHeight = convert<f64>(ps_ui_pref_get_int("sourcesHeight", 230))
+  app.sourcesCollapsed = ps_ui_pref_get_bool("sourcesCollapsed", false)
+  app.vizMode = remainder(ps_ui_pref_get_int("visualiser", 0), 5)
+  app.seekBar.loadPreferences()
+  app.sources[0].on = ps_ui_pref_get_bool("sourceLocal", true)
+  app.sources[1].on = ps_ui_pref_get_bool("sourcePlex", false)
+  app.sources[2].on = ps_ui_pref_get_bool("sourceJellyfin", false)
+  app.sources[0].listed = ps_ui_pref_get_bool("listLocal", true)
+  app.sources[1].listed = ps_ui_pref_get_bool("listPlex", true)
+  app.sources[2].listed = ps_ui_pref_get_bool("listJellyfin", true)
+  if(ps_ui_pref_list_count("shownPlaylist") > 0) {
+    app.shown = ps_ui_pref_list_get("shownPlaylist", 0)
+  }
+  app.musicFolder = text_pref_musicFolder()
+  app.plexUrl = text_pref_plexUrl()
+  app.plexToken = app_persistence_loadCredential(app, "plexToken", text_pref_plexToken())
+  app.jellyfinUrl = text_pref_jellyfinUrl()
+  app.jellyfinKey = app_persistence_loadCredential(app, "jellyfinKey", text_pref_jellyfinKey())
+  app.plexAuth.loadClient()
+  app.tracing = ps_ui_pref_get_bool("trace", false)
+  app.traceStart = clock_ms()
+}
