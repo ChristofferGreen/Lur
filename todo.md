@@ -23,13 +23,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 Uses PrimeStruct's `[extern(...)]` FFI strictly at the edges for OS and C library capabilities—with header `static_assert` ABI checks, `effects(ffi)`, RAII `[opaque handle destroy(...)]` wrappers, and explicit `thread_safe` / `main_thread_only` annotations. Never wrap OS thread creation (`pthread_create`, `std::thread`, GCD) or invoke PrimeStruct callbacks from foreign threads.
 
-### T20 — Bind `NativeUi.h` via `[extern(abi="c")]` with ABI checks, threading annotations & RAII handles
-- **Scope:** Coordinate with `external/PrimeStruct` to migrate `NativeUi.h` bindings from raw `[host]` declarations to `[extern(abi="c", header="primec/ui/NativeUi.h")]` with compile-time `static_assert` layout/signature checks, explicit `main_thread_only` / `thread_safe` annotations (keeping pure decode helpers off the main-thread lock), and `[opaque handle destroy(...)]` RAII handles replacing manual `.free()` calls (e.g., `Waveform`). Keep both `appkit` and `headless` backends behind the same C ABI so `src/ui/*` stays backend-agnostic.
-- **Acceptance criteria:**
-  - Signatures and `layout(c)` structs are ABI-checked against `NativeUi.h` at compile time.
-  - Pure data/decode calls are marked `thread_safe`; window/canvas mutations remain `main_thread_only`.
-  - Both `headless` scenarios and `appkit` builds pass with no direct AppKit imports in `src/ui/*`.
-
 ### T21 — Decouple HTTP transport from `ps_ui_*` via a `thread_safe` C FFI client + `main()`-owned HTTP worker
 - **Scope:** Replace `ps_ui_http_*` usage with a small, synchronous, `thread_safe` C FFI HTTP client (e.g., `libcurl` or a thin C shim with `[opaque handle destroy(...)]`, `effects(ffi)`) driven by a lexically-owned PrimeStruct HTTP worker spawned in `src/main.prime` over bounded `httpJobs` / `httpDone` channels + `ps_ui_wake()`. Preserve fixture-based HTTP testing for the headless backend so `tests/headless/` and `tests/integration/` continue working without live servers.
 - **Acceptance criteria:**

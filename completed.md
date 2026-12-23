@@ -21,3 +21,4 @@
 - 2026-12-23 (`b1fadeb`) — T17: Offload cover loading & accent calculation to `main()`-owned artwork worker (`src/workers/artwork.prime`) over bounded channels + `ps_ui_wake()`
 - 2026-12-23 (`af0c5f6`) — T18: Offload `Library.index()` to `main()`-owned indexer worker (`src/workers/indexer.prime`) with `stagingLibrary` snapshot swap + `ps_ui_wake()`
 - 2026-12-23 (`dc98cb9`) — T19: Add deterministic concurrent VM tests (`tests/unit/workers_test.prime`) verified across `PRIMESTRUCT_VM_SCHEDULE_SEED=1,2,3,7,42`
+- 2026-12-23 (`d7d1e9a`) — T20: Bind `NativeUi.h` via `[extern(abi="c")]` (`src/ffi/native_ui_abi.prime`) with `[thread_safe]`/`[main_thread_only]` annotations and RAII `ManagedWaveform`
