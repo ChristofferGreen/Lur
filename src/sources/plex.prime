@@ -1,0 +1,322 @@
+// Pure helpers for the Plex Media Server source: headers, URL/key builders, JSON parsers, and shelf lookups.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/json/*
+
+// Request headers for Plex Media Server calls.
+[String effects(heap_alloc)]
+plex_headers([String] tvHeaders, [String] token) {
+  [mut] headers{tvHeaders}
+  headers.append("\nX-Plex-Token: ")
+  headers = headers + token
+  return(headers)
+}
+
+// Appends the X-Plex-Token query parameter to a server-relative path.
+[String effects(heap_alloc)]
+plex_link([String] baseUrl, [String] token, [StringView] path) {
+  [mut] url{baseUrl}
+  url = url + path.toOwned()
+  if(path.contains(stringFrom("?").view())) {
+    url.append("&X-Plex-Token=")
+  } else {
+    url.append("?X-Plex-Token=")
+  }
+  url = url + token
+  return(url)
+}
+
+// Key for a queued Plex library page job: "run|shelf|start|tries".
+[String effects(heap_alloc)]
+plex_library_page_key([i32] run, [i32] shelf, [i32] start, [i32] tries) {
+  [mut] key{stringFromI32(run)}
+  key.append("|")
+  key = key + stringFromI32(shelf)
+  key.append("|")
+  key = key + stringFromI32(start)
+  key.append("|")
+  key = key + stringFromI32(tries)
+  return(key)
+}
+
+// URL for one page of tracks from Plex library `shelf`.
+[String effects(heap_alloc)]
+plex_library_page_url([String] baseUrl, [i32] shelf, [i32] start, [bool] sorted, [i32] pageSize) {
+  [mut] url{baseUrl}
+  url.append("/library/sections/")
+  url = url + stringFromI32(shelf)
+  url.append("/all?type=10")
+  if(sorted) {
+    // Album by album, as Plex's own player asks: an album is whole as soon as its page is here, where the
+    // server's own order (by track title) would leave every album with a song or two until the end.
+    url.append("&sort=artist.titleSort,album.titleSort,album.year,track.absoluteIndex,track.index,track.titleSort,track.id")
+  }
+  url.append("&X-Plex-Container-Start=")
+  url = url + stringFromI32(start)
+  url.append("&X-Plex-Container-Size=")
+  url = url + stringFromI32(pageSize)
+  return(url)
+}
+
+// Key for a queued Plex playlist page job: "run|start|id".
+[String effects(heap_alloc)]
+plex_playlist_page_key([i32] run, [i32] start, [StringView] id) {
+  [mut] key{stringFromI32(run)}
+  key.append("|")
+  key = key + stringFromI32(start)
+  key.append("|")
+  key = key + id.toOwned()
+  return(key)
+}
+
+// URL for one page of items from a Plex playlist.
+[String effects(heap_alloc)]
+plex_playlist_page_url([String] baseUrl, [String] remoteId, [i32] start, [i32] pageSize) {
+  [mut] url{baseUrl}
+  url.append("/playlists/")
+  url = url + remoteId
+  url.append("/items?X-Plex-Container-Start=")
+  url = url + stringFromI32(start)
+  url.append("&X-Plex-Container-Size=")
+  url = url + stringFromI32(pageSize)
+  return(url)
+}
+
+// Key for a Plex shelf track-count request: "run|shelf".
+[String effects(heap_alloc)]
+plex_shelf_count_key([i32] run, [i32] shelf) {
+  [mut] key{stringFromI32(run)}
+  key.append("|")
+  key = key + stringFromI32(shelf)
+  return(key)
+}
+
+// URL to query only the track count (`totalSize`) of a Plex music library.
+[String effects(heap_alloc)]
+plex_shelf_count_url([String] baseUrl, [i32] shelf) {
+  [mut] url{baseUrl}
+  url.append("/library/sections/")
+  url = url + stringFromI32(shelf)
+  url.append("/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=0")
+  return(url)
+}
+
+// Key for a Plex genres page request: "run|shelf|kind|start".
+[String effects(heap_alloc)]
+plex_genres_page_key([i32] run, [i32] shelf, [i32] kind, [i32] start) {
+  [mut] key{stringFromI32(run)}
+  key.append("|")
+  key = key + stringFromI32(shelf)
+  key.append("|")
+  key = key + stringFromI32(kind)
+  key.append("|")
+  key = key + stringFromI32(start)
+  return(key)
+}
+
+// URL for one page of albums (`kind` 9) or artists (`kind` 8) used to collect Plex genres.
+[String effects(heap_alloc)]
+plex_genres_page_url([String] baseUrl, [i32] shelf, [i32] kind, [i32] start, [i32] pageSize) {
+  [mut] url{baseUrl}
+  url.append("/library/sections/")
+  url = url + stringFromI32(shelf)
+  url.append("/all?type=")
+  url = url + stringFromI32(kind)
+  url.append("&X-Plex-Container-Start=")
+  url = url + stringFromI32(start)
+  url.append("&X-Plex-Container-Size=")
+  url = url + stringFromI32(pageSize)
+  return(url)
+}
+
+// URL for reporting playback state to Plex (`POST /:/timeline`).
+[String effects(heap_alloc)]
+plex_timeline_url([String] baseUrl, [String] id, [TimelineState] state, [f64] seconds, [f64] length,
+                  [bool] continuing) {
+  [mut] link{baseUrl}
+  link.append("/:/timeline?ratingKey=")
+  link = link + id
+  link.append("&key=%2Flibrary%2Fmetadata%2F")
+  link = link + id
+  if(state == TimelineState.playing) {
+    link.append("&state=playing")
+  }
+  if(state == TimelineState.paused) {
+    link.append("&state=paused")
+  }
+  if(state == TimelineState.stopped) {
+    link.append("&state=stopped")
+  }
+  link.append("&time=")
+  link = link + stringFromI32(convert<i32>(most(0.0f64, seconds) * 1000.0f64))
+  if(length > 0.0f64) {
+    link.append("&duration=")
+    link = link + stringFromI32(convert<i32>(length * 1000.0f64))
+  }
+  if(continuing) {
+    link.append("&continuing=1")
+  }
+  return(link)
+}
+
+// Headers identifying the active player session to Plex during timeline reporting.
+[String effects(heap_alloc)]
+plex_timeline_headers([String] baseHeaders, [String] client) {
+  [mut] headers{baseHeaders}
+  headers.append("\nX-Plex-Session-Identifier: ")
+  headers = headers + client
+  headers.append("\nX-Plex-Device-Name: Lur\nX-Plex-Device: Mac\nX-Plex-Platform: macOS\nX-Plex-Version: 1.0")
+  return(headers)
+}
+
+// URL to fetch a single Plex item's metadata (used after playback stops to refresh play count).
+[String effects(heap_alloc)]
+plex_metadata_url([String] baseUrl, [String] id) {
+  [mut] link{baseUrl}
+  link.append("/library/metadata/")
+  link = link + id
+  return(link)
+}
+
+// The genres of an item of a Plex list: the tags of its Genre entries.
+[String effects(heap_alloc)]
+plex_tags([Document] doc, [i32] node) {
+  [mut] out{String{}}
+  [i32] tags{doc.get(node, stringFrom("Genre").view())}
+  for([i32 mut] g{0}; g < doc.count(tags) && g < 3; ++g) {
+    [String] one{doc.text(doc.get(doc.at(tags, g), stringFrom("tag").view())).trim().toOwned()}
+    out = genre_added(out, one)
+  }
+  return(out)
+}
+
+// Parses a Plex `Metadata` track node into a `Track`.
+[Track effects(heap_alloc)]
+plex_track_from_json([Document] doc, [i32] node, [String] baseUrl, [String] token) {
+  [mut] track{Track{}}
+  [String] id{doc.text(doc.get(node, stringFrom("ratingKey").view())).toOwned()}
+  track.key = stringFrom("1:") + id
+  track.source = SourceKind.plex
+  track.title = doc.text(doc.get(node, stringFrom("title").view())).toOwned()
+  track.artist = doc.text(doc.get(node, stringFrom("originalTitle").view())).toOwned()
+  track.albumArtist = doc.text(doc.get(node, stringFrom("grandparentTitle").view())).toOwned()
+  if(track.artist.count() == 0) {
+    track.artist = track.albumArtist
+  }
+  track.album = doc.text(doc.get(node, stringFrom("parentTitle").view())).toOwned()
+  track.number = doc.asI32Or(doc.get(node, stringFrom("index").view()), 0)
+  track.disc = doc.asI32Or(doc.get(node, stringFrom("parentIndex").view()), 1)
+  track.year = doc.asI32Or(doc.get(node, stringFrom("parentYear").view()), 0)
+  if(track.year == 0) {
+    track.year = doc.asI32Or(doc.get(node, stringFrom("year").view()), 0)
+  }
+  track.duration = doc.asF64Or(doc.get(node, stringFrom("duration").view()), 0.0f64) / 1000.0f64
+  [i32] media{doc.at(doc.get(node, stringFrom("Media").view()), 0)}
+  if(media >= 0) {
+    track.format = doc.text(doc.get(media, stringFrom("audioCodec").view())).toAsciiUpper()
+    track.bitrate = doc.asI32Or(doc.get(media, stringFrom("bitrate").view()), 0)
+    [i32] part{doc.at(doc.get(media, stringFrom("Part").view()), 0)}
+    if(part >= 0) {
+      track.location = plex_link(baseUrl, token, doc.text(doc.get(part, stringFrom("key").view())))
+    }
+  }
+  [StringView] thumb{doc.text(doc.get(node, stringFrom("parentThumb").view()))}
+  if(thumb.count() > 0) {
+    track.artLocation = plex_link(baseUrl, token, thumb)
+  }
+  track.parentId = doc.text(doc.get(node, stringFrom("parentRatingKey").view())).toOwned()
+  track.grandId = doc.text(doc.get(node, stringFrom("grandparentRatingKey").view())).toOwned()
+  track.genre = plex_tags(doc, node)
+  track.plays = doc.asI32Or(doc.get(node, stringFrom("viewCount").view()), 0)
+  // Plex counts a rating to 10: half stars, as Lur does.
+  [i32] rated{convert<i32>(doc.asF64Or(doc.get(node, stringFrom("userRating").view()), 0.0f64) + 0.5f64)}
+  if(rated >= 1 && rated <= 10) {
+    track.rating = rated
+  }
+  return(track)
+}
+
+// Parses Plex music library sections (`Directory` entries with `type == "artist"`).
+// Each returned shelf starts enabled (`on = 1`) with unknown total (`total = -1`).
+[vector<PlexShelf> effects(heap_alloc)]
+plex_parse_shelves([Document] doc, [i32] container) {
+  [vector<PlexShelf> mut] out{vector<PlexShelf>()}
+  [i32] directories{doc.get(container, stringFrom("Directory").view())}
+  [mut] node{doc.firstChild(directories)}
+  while(node >= 0) {
+    if(doc.text(doc.get(node, stringFrom("type").view())).equalsText("artist")) {
+      // Plex writes a library's number as text.
+      [i32] shelfId{convert<i32>(doc.text(doc.get(node, stringFrom("key").view())).trim().parseI64Or(0))}
+      [mut] uuid{doc.text(doc.get(node, stringFrom("uuid").view())).toOwned()}
+      if(uuid.count() == 0) {
+        uuid = stringFromI32(shelfId)
+      }
+      if(shelfId > 0) {
+        [String] name{doc.text(doc.get(node, stringFrom("title").view())).toOwned()}
+        out.push(PlexShelf{[id] shelfId, [name] name, [uuid] uuid, [total] -1, [loaded] 0, [on] 1, [asked] 0})
+      }
+    }
+    node = doc.nextSibling(node)
+  }
+  return(out)
+}
+
+// Parses Plex audio playlist metadata entries.
+[vector<Playlist> effects(heap_alloc)]
+plex_parse_playlists([Document] doc, [i32] container) {
+  [vector<Playlist> mut] out{vector<Playlist>()}
+  [i32] items{doc.get(container, stringFrom("Metadata").view())}
+  [mut] node{doc.firstChild(items)}
+  while(node >= 0) {
+    [mut] playlist{Playlist{}}
+    playlist.remoteId = doc.text(doc.get(node, stringFrom("ratingKey").view())).toOwned()
+    playlist.id = stringFrom("plex-") + own(playlist.remoteId)
+    playlist.name = doc.text(doc.get(node, stringFrom("title").view())).toOwned()
+    playlist.source = SourceKind.plex
+    playlist.loaded = false
+    out.push(playlist)
+    node = doc.nextSibling(node)
+  }
+  return(out)
+}
+
+// Index of library `shelfId` in `shelves`, or -1 when absent.
+[i32 effects(none)]
+plex_shelf_at([vector<PlexShelf>] shelves, [i32] shelfId) {
+  [mut] found{-1}
+  for([i32 mut] i{0}; i < shelves.count(); ++i) {
+    if(shelves[i].id == shelfId) {
+      found = i
+    }
+  }
+  return(found)
+}
+
+// Total tracks loaded so far across all enabled Plex shelves.
+[i32 effects(none)]
+plex_shelves_loaded([vector<PlexShelf>] shelves) {
+  [mut] loaded{0}
+  for([i32 mut] i{0}; i < shelves.count(); ++i) {
+    if(shelves[i].on == 1) {
+      loaded = loaded + shelves[i].loaded
+    }
+  }
+  return(loaded)
+}
+
+// Total track count across all enabled Plex shelves, or 0 while any enabled shelf's total is unknown.
+[i32 effects(none)]
+plex_shelves_total([vector<PlexShelf>] shelves) {
+  [mut] total{0}
+  for([i32 mut] i{0}; i < shelves.count(); ++i) {
+    if(shelves[i].on == 1) {
+      if(shelves[i].total < 0) {
+        return(0)
+      }
+      total = total + shelves[i].total
+    }
+  }
+  return(total)
+}

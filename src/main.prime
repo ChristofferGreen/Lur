@@ -16,6 +16,10 @@ import<"./text.prime">
 import<"./genre.prime">
 import<"./draw.prime">
 import<"./ui_types.prime">
+import<"./sources/types.prime">
+import<"./sources/local.prime">
+import<"./sources/plex.prime">
+import<"./sources/jellyfin.prime">
 import<"./sources/plex_auth.prime">
 import<"./ui/settings_view.prime">
 import<"./ui/seekbar_view.prime">

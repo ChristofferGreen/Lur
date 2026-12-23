@@ -214,22 +214,22 @@ SettingsState() {
   // Lays out Plex library chips in rows inside the settings window. When the row count changes, resizes the
   // canvas design and re-places the Jellyfin fields below the Plex card.
   [mut effects(heap_alloc)]
-  layoutChips([vector<String>] names, [vector<i32>] totals, [bool] show) {
+  layoutChips([vector<PlexShelf>] shelves, [bool] show) {
     if(!this.isOpen()) {
       return()
     }
     [Painter] p{this.paint}
     this.chips = vector<ChipRect>()
     [mut] rows{0}
-    if(show && names.count() >= 2) {
+    if(show && shelves.count() >= 2) {
       [f64] room{settings_well_width(1)}
       [f64 mut] x{0.0f64}
       [mut] row{0}
-      for([i32 mut] i{0}; i < names.count(); ++i) {
-        [String] name{p.fit(names[i], 12.0f64, 500, 150.0f64)}
+      for([i32 mut] i{0}; i < shelves.count(); ++i) {
+        [String] name{p.fit(shelves[i].name, 12.0f64, 500, 150.0f64)}
         [f64 mut] width{32.0f64 + p.width(12.0f64, 500, name) + 10.0f64}
-        if(i < totals.count() && totals[i] >= 0) {
-          width = width + 6.0f64 + p.width(11.0f64, 400, grouped_number(totals[i]))
+        if(shelves[i].total >= 0) {
+          width = width + 6.0f64 + p.width(11.0f64, 400, grouped_number(shelves[i].total))
         }
         if(x > 0.0f64 && x + width > room) {
           row = row + 1
@@ -623,16 +623,16 @@ SettingsState() {
   // The music libraries of the Plex server, under the card's fields: a chip each, ticked when it is used. A press
   // takes a library in or leaves it out.
   [mut effects(heap_alloc)]
-  drawShelves([f64] top, [vector<String>] names, [vector<i32>] totals, [vector<i32>] onFlags, [u64] lcd) {
+  drawShelves([f64] top, [vector<PlexShelf>] shelves, [u64] lcd) {
     [Painter] p{this.paint}
     [f64] left{settings_well_x()}
     [f64] first{top + 106.0f64}
     p.label(26.0f64, first + 15.0f64, text_dim(), stringFrom("LIBRARIES"))
-    for([i32 mut] i{0}; i < this.chips.count() && i < names.count(); ++i) {
+    for([i32 mut] i{0}; i < this.chips.count() && i < shelves.count(); ++i) {
       [f64] x{left + this.chips[i].x}
       [f64] y{first + convert<f64>(this.chips[i].row) * 28.0f64}
       [f64] width{this.chips[i].width}
-      [bool] on{onFlags[i] == 1}
+      [bool] on{shelves[i].on == 1}
       [bool] over{this.hovered(x, y, width, 22.0f64)}
       [bool] down{over && this.pressed == HitKind.setShelf && this.pressedIndex == i}
       p.button(x, y, width, 22.0f64, down)
@@ -654,11 +654,11 @@ SettingsState() {
         p.canvas.line(boxX + 2.5f64, boxY + 6.5f64, boxX + 5.0f64, boxY + 9.0f64, 1.6f64, lcd)
         p.canvas.line(boxX + 5.0f64, boxY + 9.0f64, boxX + 9.5f64, boxY + 3.0f64, 1.6f64, lcd)
       }
-      [String] name{p.fit(names[i], 12.0f64, 500, 150.0f64)}
+      [String] name{p.fit(shelves[i].name, 12.0f64, 500, 150.0f64)}
       p.text(x + 26.0f64, y + 15.5f64 + nudge, 12.0f64, 500, nameInk, name)
-      if(totals[i] >= 0) {
+      if(shelves[i].total >= 0) {
         p.text(x + 32.0f64 + p.width(12.0f64, 500, name), y + 15.5f64 + nudge, 11.0f64, 400, text_dim(),
-               grouped_number(totals[i]))
+               grouped_number(shelves[i].total))
       }
       this.addHit(x, y, width, 22.0f64, HitKind.setShelf, i)
     }

@@ -1,0 +1,22 @@
+// Pure helpers for the local files music source.
+
+import /std/text/*
+import /std/text/view/*
+
+// Returns the configured music folder, or the system default Music folder when empty.
+[String effects(heap_alloc)]
+local_folder_or_default([String copy] musicFolder) {
+  if(musicFolder.count() > 0) {
+    return(musicFolder)
+  }
+  return(music_folder())
+}
+
+// Formats the error message shown when the local music folder cannot be opened.
+[String effects(heap_alloc)]
+local_source_open_error([String] folder) {
+  [mut] msg{stringFrom("Can’t open the music folder ")}
+  msg = msg + folder
+  msg.append(".")
+  return(msg)
+}

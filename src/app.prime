@@ -105,10 +105,8 @@ Lur() {
   [f64 mut] ratingLeft{0.0f64}
   [f64 mut] ratingFlash{0.0f64}
   [i32 mut] ratingSerial{0}
-  // Reading a server's library: how far each Plex library has been asked for (a track number, beside
-  // `plexShelves`), the same for Jellyfin, and whether Plex is asked to sort the tracks by album (until a server
-  // refuses that).
-  [vector<i32> mut] plexShelfAsked{vector<i32>()}
+  // Reading a server's library: how far Jellyfin has been asked for (a track number), and whether Plex is asked to
+  // sort the tracks by album (until a server refuses that).
   [i32 mut] jellyfinAsked{0}
   [bool mut] plexSorted{true}
   // How the seek bar looks, chosen in its context menu (a right click on it).
@@ -216,9 +214,7 @@ Lur() {
   [String mut] jellyfinKey{String{}}
   [String mut] jellyfinUser{String{}}
   // Requests in flight: their handle, what they are for, and a key (a playlist id).
-  [vector<u64> mut] requests{vector<u64>()}
-  [vector<RequestKind> mut] requestKinds{vector<RequestKind>()}
-  [vector<String> mut] requestKeys{vector<String>()}
+  [vector<InFlightRequest> mut] requests{vector<InFlightRequest>()}
   [u64 mut] scan{0}
   [vector<Track> mut] scanned{vector<Track>()}
   // The settings window (closed while `settings.window == 0`): its canvas, hits, fields, drafts, and chips.
@@ -227,24 +223,13 @@ Lur() {
   [PlexAuthState mut] plexAuth{PlexAuthState{}}
 
   // Reading a server's library. It is asked for a page at a time, so that the window never waits on one long
-  // answer: the questions wait in line (`jobs`, from `jobNext` on) and two are under way at a time. Every reading
+  // answer: the questions wait in line (`jobs`) and two are under way at a time. Every reading
   // of a source has a number (`plexRun`, `jellyfinRun`), and an answer to an earlier reading is ignored.
-  [vector<RequestKind> mut] jobKinds{vector<RequestKind>()}
-  [vector<String> mut] jobKeys{vector<String>()}
-  [vector<String> mut] jobUrls{vector<String>()}
-  [i32 mut] jobNext{0}
-  [i32 mut] jobsFlying{0}
+  [JobQueue mut] jobs{JobQueue{}}
   [i32 mut] plexRun{0}
   [i32 mut] jellyfinRun{0}
-  // The music libraries of the Plex server: Plex's number for each, its name, its lasting id, how many tracks it
-  // holds (-1 until known) and how many are read, and whether it is used (1) or left out (0). `plexLibrariesOff`
-  // (a preference) holds the ids of those left out.
-  [vector<i32> mut] plexShelves{vector<i32>()}
-  [vector<String> mut] plexShelfNames{vector<String>()}
-  [vector<String> mut] plexShelfIds{vector<String>()}
-  [vector<i32> mut] plexShelfTotals{vector<i32>()}
-  [vector<i32> mut] plexShelfLoaded{vector<i32>()}
-  [vector<i32> mut] plexShelfOn{vector<i32>()}
+  // The music libraries of the Plex server. `plexLibrariesOff` (a preference) holds the ids of those left out.
+  [vector<PlexShelf> mut] plexShelves{vector<PlexShelf>()}
   // Pages asked for and not yet answered, and how many tracks must be read before the albums are built again.
   [i32 mut] plexPagesLeft{0}
   [i32 mut] plexIndexAt{0}
@@ -3524,9 +3509,7 @@ Lur() {
     if(request == 0) {
       return()
     }
-    this.requests.push(request)
-    this.requestKinds.push(kind)
-    this.requestKeys.push(key)
+    this.requests.push(InFlightRequest{[handle] request, [kind] kind, [key] key})
   }
 
   [mut effects(heap_alloc)]
@@ -3556,17 +3539,14 @@ Lur() {
     this.endReading(s)
     this.ensureTimer()
     if(s == 0) {
-      [mut] folder{this.musicFolder}
-      if(folder.count() == 0) {
-        folder = music_folder()
-      }
+      [String] folder{local_folder_or_default(this.musicFolder)}
       this.sources[0].server = folder_name(folder.view())
       this.sources[0].serverMeta = stringFrom("Music folder")
       this.scanned = vector<Track>()
       this.scan = scan_media(folder)
       if(this.scan == 0) {
         this.sources[0].status = SourceStatus.offline
-        this.sources[0].problem = stringFrom("Can’t open the music folder ") + folder + stringFrom(".")
+        this.sources[0].problem = local_source_open_error(folder)
       }
     }
     if(s == 1) {
@@ -3607,28 +3587,17 @@ Lur() {
 
   [String effects(heap_alloc)]
   plexHeaders() {
-    [mut] headers{this.plexAuth.tvHeaders()}
-    headers = headers + stringFrom("\nX-Plex-Token: ") + own(this.plexToken)
-    return(headers)
+    return(plex_headers(this.plexAuth.tvHeaders(), this.plexToken))
   }
 
   [String effects(heap_alloc)]
   jellyfinHeaders() {
-    [mut] headers{stringFrom("Accept: application/json\nX-Emby-Token: ")}
-    headers = headers + own(this.jellyfinKey)
-    return(headers)
+    return(jellyfin_headers(this.jellyfinKey))
   }
 
   [String effects(heap_alloc)]
   plexLink([StringView] path) {
-    [mut] url{own(this.plexUrl) + path.toOwned()}
-    if(path.contains(stringFrom("?").view())) {
-      url.append("&X-Plex-Token=")
-    } else {
-      url.append("?X-Plex-Token=")
-    }
-    url = url + own(this.plexToken)
-    return(url)
+    return(plex_link(this.plexUrl, this.plexToken, path))
   }
 
   [mut effects(heap_alloc)]
@@ -3729,29 +3698,23 @@ Lur() {
   httpAnswer([u64] request, [i32] status, [String] body) {
     [mut] at{-1}
     for([i32 mut] i{0}; i < this.requests.count(); ++i) {
-      if(this.requests[i] == request) {
+      if(this.requests[i].handle == request) {
         at = i
       }
     }
     if(at < 0) {
       return()
     }
-    [RequestKind] kind{this.requestKinds[at]}
-    [String] key{this.requestKeys[at]}
+    [RequestKind] kind{this.requests[at].kind}
+    [String] key{this.requests[at].key}
     this.lastKind = stringFromI32(request_kind_code(kind))
-    [vector<u64> mut] keptRequests{vector<u64>()}
-    [vector<RequestKind> mut] keptKinds{vector<RequestKind>()}
-    [vector<String> mut] keptKeys{vector<String>()}
+    [vector<InFlightRequest> mut] kept{vector<InFlightRequest>()}
     for([i32 mut] i{0}; i < this.requests.count(); ++i) {
       if(i != at) {
-        keptRequests.push(this.requests[i])
-        keptKinds.push(this.requestKinds[i])
-        keptKeys.push(this.requestKeys[i])
+        kept.push(this.requests[i])
       }
     }
-    this.requests = keptRequests
-    this.requestKinds = keptKinds
-    this.requestKeys = keptKeys
+    this.requests = kept
     [bool] ok{status >= 200 && status < 300}
     if(kind == RequestKind.plexRating) {
       this.ratingAnswer(key, ok)
@@ -3782,7 +3745,7 @@ Lur() {
     }
     [bool] job{request_kind_is_job(kind)}
     if(job) {
-      this.jobsFlying = this.jobsFlying - 1
+      this.jobs.flying = this.jobs.flying - 1
     }
     if(kind == RequestKind.plexGenresPage) {
       this.plexGenrePage(key, ok, body)
@@ -3811,7 +3774,7 @@ Lur() {
   // it follow. A server with one music library has nothing to choose, and shows no row.
   [mut effects(heap_alloc)]
   settingsLaidOut() {
-    this.settings.layoutChips(this.plexShelfNames, this.plexShelfTotals, !this.plexAuth.isActive())
+    this.settings.layoutChips(this.plexShelves, !this.plexAuth.isActive())
   }
 
   // --- Reading a library a page at a time ------------------------------------------------------------------------
@@ -3819,34 +3782,23 @@ Lur() {
   // Puts a question to a server in line: `kind` says which answer it is, `key` what it is about.
   [mut effects(heap_alloc)]
   enqueue([RequestKind] kind, [String copy] key, [String copy] url) {
-    this.jobKinds.push(kind)
-    this.jobKeys.push(key)
-    this.jobUrls.push(url)
+    this.jobs.enqueue(kind, key, url)
     this.pumpJobs()
   }
 
   [mut effects(heap_alloc)]
   pumpJobs() {
-    while(this.jobsFlying < 2 && this.jobNext < this.jobUrls.count()) {
-      [RequestKind] kind{this.jobKinds[this.jobNext]}
-      [String] key{this.jobKeys[this.jobNext]}
-      [String] url{this.jobUrls[this.jobNext]}
-      this.jobNext = this.jobNext + 1
+    while(this.jobs.flying < 2 && this.jobs.hasNext()) {
+      [FetchJob] job{this.jobs.popNext()}
       [mut] headers{this.jellyfinHeaders()}
-      if(request_kind_uses_plex_headers(kind)) {
+      if(request_kind_uses_plex_headers(job.kind)) {
         headers = this.plexHeaders()
       }
-      [u64] request{http_get(url, headers)}
+      [u64] request{http_get(job.url, headers)}
       if(request != 0u64) {
-        this.trackRequest(request, kind, key)
-        this.jobsFlying = this.jobsFlying + 1
+        this.trackRequest(request, job.kind, job.key)
+        this.jobs.flying = this.jobs.flying + 1
       }
-    }
-    if(this.jobNext > 0 && this.jobNext >= this.jobUrls.count()) {
-      this.jobKinds = vector<RequestKind>()
-      this.jobKeys = vector<String>()
-      this.jobUrls = vector<String>()
-      this.jobNext = 0
     }
   }
 
@@ -3865,49 +3817,17 @@ Lur() {
     if(s == 0) {
       return()
     }
-    [vector<RequestKind> mut] kinds{vector<RequestKind>()}
-    [vector<String> mut] keys{vector<String>()}
-    [vector<String> mut] urls{vector<String>()}
-    for([i32 mut] i{this.jobNext}; i < this.jobUrls.count(); ++i) {
-      [RequestKind] kind{this.jobKinds[i]}
-      if(request_kind_code(kind) / 10 != s) {
-        kinds.push(kind)
-        keys.push(this.jobKeys[i])
-        urls.push(this.jobUrls[i])
-      }
-    }
-    this.jobKinds = kinds
-    this.jobKeys = keys
-    this.jobUrls = urls
-    this.jobNext = 0
+    this.jobs.clearForSource(s)
   }
 
   // Asks the Plex server for the tracks of library `shelf` from `start` on.
   [mut effects(heap_alloc)]
   plexAskPage([i32] shelf, [i32] start, [i32] tries) {
-    [mut] key{stringFromI32(this.plexRun)}
-    key.append("|")
-    key = key + stringFromI32(shelf)
-    key.append("|")
-    key = key + stringFromI32(start)
-    key.append("|")
-    key = key + stringFromI32(tries)
-    [mut] url{own(this.plexUrl)}
-    url.append("/library/sections/")
-    url = url + stringFromI32(shelf)
-    url.append("/all?type=10")
-    if(this.plexSorted) {
-      // Album by album, as Plex's own player asks: an album is whole as soon as its page is here, where the
-      // server's own order (by track title) would leave every album with a song or two until the end.
-      url.append("&sort=artist.titleSort,album.titleSort,album.year,track.absoluteIndex,track.index,track.titleSort,track.id")
-    }
-    url.append("&X-Plex-Container-Start=")
-    url = url + stringFromI32(start)
-    url.append("&X-Plex-Container-Size=")
-    url = url + stringFromI32(page_size())
+    [String] key{plex_library_page_key(this.plexRun, shelf, start, tries)}
+    [String] url{plex_library_page_url(this.plexUrl, shelf, start, this.plexSorted, page_size())}
     [i32] at{this.plexShelfAt(shelf)}
-    if(at >= 0 && start + page_size() > this.plexShelfAsked[at]) {
-      this.plexShelfAsked[at] = start + page_size()
+    if(at >= 0 && start + page_size() > this.plexShelves[at].asked) {
+      this.plexShelves[at].asked = start + page_size()
     }
     this.plexPagesLeft = this.plexPagesLeft + 1
     this.enqueue(RequestKind.plexLibraryPage, key, url)
@@ -3922,75 +3842,33 @@ Lur() {
     }
     [Playlist] playlist{this.playlists[at]}
     if(playlist.source == SourceKind.plex) {
-      [mut] key{stringFromI32(this.plexRun)}
-      key.append("|")
-      key = key + stringFromI32(start)
-      key.append("|")
-      key = key + id.toOwned()
-      [mut] url{own(this.plexUrl)}
-      url.append("/playlists/")
-      url = url + own(playlist.remoteId)
-      url.append("/items?X-Plex-Container-Start=")
-      url = url + stringFromI32(start)
-      url.append("&X-Plex-Container-Size=")
-      url = url + stringFromI32(page_size())
+      [String] key{plex_playlist_page_key(this.plexRun, start, id)}
+      [String] url{plex_playlist_page_url(this.plexUrl, playlist.remoteId, start, page_size())}
       this.enqueue(RequestKind.plexPlaylistPage, key, url)
     }
     if(playlist.source == SourceKind.jellyfin && this.jellyfinUser.count() > 0) {
-      [mut] key{stringFromI32(this.jellyfinRun)}
-      key.append("|")
-      key = key + stringFromI32(start)
-      key.append("|")
-      key = key + id.toOwned()
-      [mut] url{own(this.jellyfinUrl)}
-      url.append("/Playlists/")
-      url = url + own(playlist.remoteId)
-      url.append("/Items?UserId=")
-      url = url + own(this.jellyfinUser)
-      url.append("&StartIndex=")
-      url = url + stringFromI32(start)
-      url.append("&Limit=")
-      url = url + stringFromI32(page_size())
+      [String] key{jellyfin_playlist_page_key(this.jellyfinRun, start, id)}
+      [String] url{jellyfin_playlist_page_url(this.jellyfinUrl, playlist.remoteId, this.jellyfinUser, start,
+                                            page_size())}
       this.enqueue(RequestKind.jellyfinPlaylistPage, key, url)
     }
   }
 
   // Where library `shelf` is among the Plex server's, -1 for none.
-  [i32 effects(heap_alloc)]
+  [i32 effects(none)]
   plexShelfAt([i32] shelf) {
-    [mut] found{-1}
-    for([i32 mut] i{0}; i < this.plexShelves.count(); ++i) {
-      if(this.plexShelves[i] == shelf) {
-        found = i
-      }
-    }
-    return(found)
+    return(plex_shelf_at(this.plexShelves, shelf))
   }
 
   // How many tracks of the Plex libraries in use are read, and how many there are (0 while that is unknown).
-  [i32 effects(heap_alloc)]
+  [i32 effects(none)]
   plexLoadedCount() {
-    [mut] loaded{0}
-    for([i32 mut] i{0}; i < this.plexShelves.count(); ++i) {
-      if(this.plexShelfOn[i] == 1) {
-        loaded = loaded + this.plexShelfLoaded[i]
-      }
-    }
-    return(loaded)
+    return(plex_shelves_loaded(this.plexShelves))
   }
 
-  [i32 effects(heap_alloc)]
+  [i32 effects(none)]
   plexTotalCount() {
-    [mut] total{0}
-    for([i32 mut] i{0}; i < this.plexShelves.count(); ++i) {
-      if(this.plexShelfOn[i] == 1) {
-        if(this.plexShelfTotals[i] < 0) {
-          return(0)
-        }
-        total = total + this.plexShelfTotals[i]
-      }
-    }
-    return(total)
+    return(plex_shelves_total(this.plexShelves))
   }
 
   // After a page of Plex tracks: the source is there as soon as it has something to show, the albums are built
@@ -4034,7 +3912,7 @@ Lur() {
       if(ok && at >= 0) {
         [Document] counted{parse(body.view())}
         [i32] holder{counted.get(counted.root(), stringFrom("MediaContainer").view())}
-        this.plexShelfTotals[at] = counted.asI32Or(counted.get(holder, stringFrom("totalSize").view()), -1)
+        this.plexShelves[at].total = counted.asI32Or(counted.get(holder, stringFrom("totalSize").view()), -1)
         this.settingsLaidOut()
       }
       return()
@@ -4042,7 +3920,7 @@ Lur() {
     [i32] start{part_number(parts, 2)}
     [i32] tries{part_number(parts, 3)}
     this.plexPagesLeft = this.plexPagesLeft - 1
-    if(at < 0 || this.plexShelfOn[at] == 0) {
+    if(at < 0 || this.plexShelves[at].on == 0) {
       // Left out while it was being read.
       this.plexProgress()
       return()
@@ -4102,19 +3980,19 @@ Lur() {
         this.plexAskPage(shelf, next, 0)
       }
     }
-    this.plexShelfLoaded[at] = this.plexShelfLoaded[at] + added
+    this.plexShelves[at].loaded = this.plexShelves[at].loaded + added
     // The server's total is not taken on trust (one may say none, or a library may grow meanwhile): a full page
     // that is the last one asked for has the next one asked for, until a page comes short or brings nothing new.
     // A server that sends everything at once sends more than a page, and is not asked again.
-    if(count == page_size() && added > 0 && start + count >= this.plexShelfAsked[at]) {
+    if(count == page_size() && added > 0 && start + count >= this.plexShelves[at].asked) {
       this.plexAskPage(shelf, start + count, 0)
     }
     [mut] total{said}
-    if(total < this.plexShelfLoaded[at]) {
-      total = this.plexShelfLoaded[at]
+    if(total < this.plexShelves[at].loaded) {
+      total = this.plexShelves[at].loaded
     }
-    if(total != this.plexShelfTotals[at]) {
-      this.plexShelfTotals[at] = total
+    if(total != this.plexShelves[at].total) {
+      this.plexShelves[at].total = total
       this.settingsLaidOut()
     }
     this.plexProgress()
@@ -4172,20 +4050,8 @@ Lur() {
   // Asks the Jellyfin server for the user's tracks from `start` on.
   [mut effects(heap_alloc)]
   jellyfinAskPage([i32] start, [i32] tries) {
-    [mut] key{stringFromI32(this.jellyfinRun)}
-    key.append("|")
-    key = key + stringFromI32(start)
-    key.append("|")
-    key = key + stringFromI32(tries)
-    [mut] url{own(this.jellyfinUrl)}
-    url.append("/Users/")
-    url = url + own(this.jellyfinUser)
-    // Album by album, so that an album is whole as soon as its page is here.
-    url.append("/Items?IncludeItemTypes=Audio&Recursive=true&Fields=MediaSources,Genres")
-    url.append("&SortBy=AlbumArtist,Album,ParentIndexNumber,IndexNumber,SortName&StartIndex=")
-    url = url + stringFromI32(start)
-    url.append("&Limit=")
-    url = url + stringFromI32(page_size())
+    [String] key{jellyfin_library_page_key(this.jellyfinRun, start, tries)}
+    [String] url{jellyfin_library_page_url(this.jellyfinUrl, this.jellyfinUser, start, page_size())}
     if(start + page_size() > this.jellyfinAsked) {
       this.jellyfinAsked = start + page_size()
     }
@@ -4331,38 +4197,11 @@ Lur() {
     }
     if(kind == RequestKind.plexSections) {
       // The music libraries: those in use are read, a page at a time; the others are asked how much they hold.
-      [i32] directories{doc.get(container, stringFrom("Directory").view())}
-      [mut] node{doc.firstChild(directories)}
-      this.plexShelves = vector<i32>()
-      this.plexShelfNames = vector<String>()
-      this.plexShelfIds = vector<String>()
-      this.plexShelfTotals = vector<i32>()
-      this.plexShelfLoaded = vector<i32>()
-      this.plexShelfAsked = vector<i32>()
-      this.plexShelfOn = vector<i32>()
-      while(node >= 0) {
-        if(doc.text(doc.get(node, stringFrom("type").view())).equalsText("artist")) {
-          // Plex writes a library's number as text.
-          [i32] shelf{convert<i32>(doc.text(doc.get(node, stringFrom("key").view())).trim().parseI64Or(0))}
-          [mut] id{doc.text(doc.get(node, stringFrom("uuid").view())).toOwned()}
-          if(id.count() == 0) {
-            id = stringFromI32(shelf)
-          }
-          if(shelf > 0) {
-            if(this.plexShelfLeftOut(id.view())) {
-              this.plexShelfOn.push(0)
-            } else {
-              this.plexShelfOn.push(1)
-            }
-            this.plexShelves.push(shelf)
-            this.plexShelfNames.push(doc.text(doc.get(node, stringFrom("title").view())).toOwned())
-            this.plexShelfIds.push(id)
-            this.plexShelfTotals.push(-1)
-            this.plexShelfLoaded.push(0)
-            this.plexShelfAsked.push(0)
-          }
+      this.plexShelves = plex_parse_shelves(doc, container)
+      for([i32 mut] i{0}; i < this.plexShelves.count(); ++i) {
+        if(this.plexShelfLeftOut(this.plexShelves[i].uuid.view())) {
+          this.plexShelves[i].on = 0
         }
-        node = doc.nextSibling(node)
       }
       this.library.dropSource(SourceKind.plex)
       this.reindex()
@@ -4372,13 +4211,13 @@ Lur() {
       this.plexPagesLeft = 0
       [mut] reading{0}
       for([i32 mut] i{0}; i < this.plexShelves.count(); ++i) {
-        if(this.plexShelfOn[i] == 1) {
-          this.plexAskPage(this.plexShelves[i], 0, 0)
-          this.plexAskGenres(this.plexShelves[i], 9, 0)
-          this.plexAskGenres(this.plexShelves[i], 8, 0)
+        if(this.plexShelves[i].on == 1) {
+          this.plexAskPage(this.plexShelves[i].id, 0, 0)
+          this.plexAskGenres(this.plexShelves[i].id, 9, 0)
+          this.plexAskGenres(this.plexShelves[i].id, 8, 0)
           reading = reading + 1
         } else {
-          this.plexAskCount(this.plexShelves[i])
+          this.plexAskCount(this.plexShelves[i].id)
         }
       }
       if(reading == 0) {
@@ -4396,18 +4235,10 @@ Lur() {
         }
       }
       this.playlists = kept
-      [i32] items{doc.get(container, stringFrom("Metadata").view())}
-      [mut] node{doc.firstChild(items)}
-      while(node >= 0) {
-        [mut] playlist{Playlist{}}
-        playlist.remoteId = doc.text(doc.get(node, stringFrom("ratingKey").view())).toOwned()
-        playlist.id = stringFrom("plex-") + own(playlist.remoteId)
-        playlist.name = doc.text(doc.get(node, stringFrom("title").view())).toOwned()
-        playlist.source = SourceKind.plex
-        playlist.loaded = false
-        this.playlists.push(playlist)
+      [vector<Playlist>] parsed{plex_parse_playlists(doc, container)}
+      for([i32 mut] i{0}; i < parsed.count(); ++i) {
+        this.playlists.push(parsed[i])
         this.loadServerPlaylist(this.playlists.count() - 1)
-        node = doc.nextSibling(node)
       }
     }
   }
@@ -4415,26 +4246,15 @@ Lur() {
   // Asks how many tracks library `shelf` of the Plex server holds, without reading them.
   [mut effects(heap_alloc)]
   plexAskCount([i32] shelf) {
-    [mut] key{stringFromI32(this.plexRun)}
-    key.append("|")
-    key = key + stringFromI32(shelf)
-    [mut] url{own(this.plexUrl)}
-    url.append("/library/sections/")
-    url = url + stringFromI32(shelf)
-    url.append("/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=0")
+    [String] key{plex_shelf_count_key(this.plexRun, shelf)}
+    [String] url{plex_shelf_count_url(this.plexUrl, shelf)}
     this.enqueue(RequestKind.plexShelfCount, key, url)
   }
 
   // The Plex server is another one, or none: its libraries are not this one's.
   [mut effects(heap_alloc)]
   clearPlexShelves() {
-    this.plexShelves = vector<i32>()
-    this.plexShelfNames = vector<String>()
-    this.plexShelfIds = vector<String>()
-    this.plexShelfTotals = vector<i32>()
-    this.plexShelfLoaded = vector<i32>()
-    this.plexShelfAsked = vector<i32>()
-    this.plexShelfOn = vector<i32>()
+    this.plexShelves = vector<PlexShelf>()
     this.settingsLaidOut()
   }
 
@@ -4458,27 +4278,27 @@ Lur() {
     if(at < 0 || at >= this.plexShelves.count()) {
       return()
     }
-    [i32] shelf{this.plexShelves[at]}
+    [i32] shelf{this.plexShelves[at].id}
     [mut] value{0}
     if(on) {
       value = 1
     }
-    if(this.plexShelfOn[at] == value) {
+    if(this.plexShelves[at].on == value) {
       return()
     }
-    this.plexShelfOn[at] = value
+    this.plexShelves[at].on = value
     ps_ui_pref_list_clear("plexLibrariesOff")
     for([i32 mut] i{0}; i < this.plexShelves.count(); ++i) {
-      if(this.plexShelfOn[i] == 0) {
-        ps_ui_pref_list_add("plexLibrariesOff", this.plexShelfIds[i])
+      if(this.plexShelves[i].on == 0) {
+        ps_ui_pref_list_add("plexLibrariesOff", this.plexShelves[i].uuid)
       }
     }
     if(!this.sources[1].on || this.sources[1].status == SourceStatus.offline) {
       // Nothing is being read: the choice counts from the next time on.
       return()
     }
-    this.plexShelfLoaded[at] = 0
-    this.plexShelfAsked[at] = 0
+    this.plexShelves[at].loaded = 0
+    this.plexShelves[at].asked = 0
     if(on) {
       if(this.plexIndexAt < 1) {
         this.plexIndexAt = 1
@@ -4490,27 +4310,7 @@ Lur() {
       this.ensureTimer()
     } else {
       // Its pages still in line are not asked for; those under way are dropped as they come.
-      [vector<RequestKind> mut] kinds{vector<RequestKind>()}
-      [vector<String> mut] keys{vector<String>()}
-      [vector<String> mut] urls{vector<String>()}
-      [mut] mine{stringFromI32(this.plexRun)}
-      mine.append("|")
-      mine = mine + stringFromI32(shelf)
-      mine.append("|")
-      for([i32 mut] i{this.jobNext}; i < this.jobUrls.count(); ++i) {
-        [RequestKind] jobKind{this.jobKinds[i]}
-        if(jobKind == RequestKind.plexLibraryPage && this.jobKeys[i].view().startsWith(mine.view())) {
-          this.plexPagesLeft = this.plexPagesLeft - 1
-        } else {
-          kinds.push(this.jobKinds[i])
-          keys.push(this.jobKeys[i])
-          urls.push(this.jobUrls[i])
-        }
-      }
-      this.jobKinds = kinds
-      this.jobKeys = keys
-      this.jobUrls = urls
-      this.jobNext = 0
+      this.plexPagesLeft = this.plexPagesLeft - this.jobs.clearForPlexShelf(this.plexRun, shelf)
       this.library.dropShelf(SourceKind.plex, shelf)
       if(this.plexPagesLeft <= 0) {
         this.sources[1].loading = false
@@ -4521,50 +4321,9 @@ Lur() {
 
   [Track effects(heap_alloc)]
   plexTrack([Document] doc, [i32] node) {
-    [mut] track{Track{}}
-    [String] id{doc.text(doc.get(node, stringFrom("ratingKey").view())).toOwned()}
-    track.key = stringFrom("1:") + id
-    track.source = SourceKind.plex
-    track.title = doc.text(doc.get(node, stringFrom("title").view())).toOwned()
-    track.artist = doc.text(doc.get(node, stringFrom("originalTitle").view())).toOwned()
-    track.albumArtist = doc.text(doc.get(node, stringFrom("grandparentTitle").view())).toOwned()
-    if(track.artist.count() == 0) {
-      track.artist = track.albumArtist
-    }
-    track.album = doc.text(doc.get(node, stringFrom("parentTitle").view())).toOwned()
-    track.number = doc.asI32Or(doc.get(node, stringFrom("index").view()), 0)
-    track.disc = doc.asI32Or(doc.get(node, stringFrom("parentIndex").view()), 1)
-    track.year = doc.asI32Or(doc.get(node, stringFrom("parentYear").view()), 0)
-    if(track.year == 0) {
-      track.year = doc.asI32Or(doc.get(node, stringFrom("year").view()), 0)
-    }
-    track.duration = doc.asF64Or(doc.get(node, stringFrom("duration").view()), 0.0f64) / 1000.0f64
-    [i32] media{doc.at(doc.get(node, stringFrom("Media").view()), 0)}
-    if(media >= 0) {
-      track.format = doc.text(doc.get(media, stringFrom("audioCodec").view())).toAsciiUpper()
-      track.bitrate = doc.asI32Or(doc.get(media, stringFrom("bitrate").view()), 0)
-      [i32] part{doc.at(doc.get(media, stringFrom("Part").view()), 0)}
-      if(part >= 0) {
-        track.location = this.plexLink(doc.text(doc.get(part, stringFrom("key").view())))
-      }
-    }
-    [StringView] thumb{doc.text(doc.get(node, stringFrom("parentThumb").view()))}
-    if(thumb.count() > 0) {
-      track.artLocation = this.plexLink(thumb)
-    }
-    // Its genres: its own where the server keeps some with the track, else its album's, else its artist's.
-    track.parentId = doc.text(doc.get(node, stringFrom("parentRatingKey").view())).toOwned()
-    track.grandId = doc.text(doc.get(node, stringFrom("grandparentRatingKey").view())).toOwned()
-    track.genre = this.plexTags(doc, node)
+    [mut] track{plex_track_from_json(doc, node, this.plexUrl, this.plexToken)}
     if(track.genre.count() == 0) {
       track.genre = this.plexGenreOf(track.parentId, track.grandId)
-    }
-    // The plays the server has counted for its account; a track never played names none.
-    track.plays = doc.asI32Or(doc.get(node, stringFrom("viewCount").view()), 0)
-    // Plex counts a rating to 10: half stars, as Lur does.
-    [i32] rated{convert<i32>(doc.asF64Or(doc.get(node, stringFrom("userRating").view()), 0.0f64) + 0.5f64)}
-    if(rated >= 1 && rated <= 10) {
-      track.rating = rated
     }
     return(track)
   }
@@ -4593,8 +4352,7 @@ Lur() {
       this.sourceFailed(2, -1)
       return()
     }
-    [String] base{own(this.jellyfinUrl) + stringFrom("/Users/") + own(this.jellyfinUser)}
-    [String] lists{own(base) + stringFrom("/Items?IncludeItemTypes=Playlist&Recursive=true")}
+    [String] lists{jellyfin_playlists_url(this.jellyfinUrl, this.jellyfinUser)}
     this.library.dropSource(SourceKind.jellyfin)
     this.reindex()
     this.jellyfinIndexAt = 1
@@ -4656,70 +4414,17 @@ Lur() {
         }
       }
       this.playlists = kept
-      [i32] items{doc.get(root, stringFrom("Items").view())}
-      [mut] node{doc.firstChild(items)}
-      while(node >= 0) {
-        [StringView] media{doc.text(doc.get(node, stringFrom("MediaType").view()))}
-        if(media.count() == 0 || media.equalsText("Audio")) {
-          [mut] playlist{Playlist{}}
-          playlist.remoteId = doc.text(doc.get(node, stringFrom("Id").view())).toOwned()
-          playlist.id = stringFrom("jellyfin-") + own(playlist.remoteId)
-          playlist.name = doc.text(doc.get(node, stringFrom("Name").view())).toOwned()
-          playlist.source = SourceKind.jellyfin
-          playlist.loaded = false
-          this.playlists.push(playlist)
-          this.loadServerPlaylist(this.playlists.count() - 1)
-        }
-        node = doc.nextSibling(node)
+      [vector<Playlist>] parsed{jellyfin_parse_playlists(doc, root)}
+      for([i32 mut] i{0}; i < parsed.count(); ++i) {
+        this.playlists.push(parsed[i])
+        this.loadServerPlaylist(this.playlists.count() - 1)
       }
     }
   }
 
   [Track effects(heap_alloc)]
   jellyfinTrack([Document] doc, [i32] node) {
-    [mut] track{Track{}}
-    [String] id{doc.text(doc.get(node, stringFrom("Id").view())).toOwned()}
-    track.key = stringFrom("2:") + id
-    track.source = SourceKind.jellyfin
-    track.title = doc.text(doc.get(node, stringFrom("Name").view())).toOwned()
-    track.album = doc.text(doc.get(node, stringFrom("Album").view())).toOwned()
-    track.albumArtist = doc.text(doc.get(node, stringFrom("AlbumArtist").view())).toOwned()
-    [i32] artists{doc.get(node, stringFrom("Artists").view())}
-    if(doc.count(artists) > 0) {
-      track.artist = doc.text(doc.at(artists, 0)).toOwned()
-    } else {
-      track.artist = track.albumArtist
-    }
-    track.number = doc.asI32Or(doc.get(node, stringFrom("IndexNumber").view()), 0)
-    track.disc = doc.asI32Or(doc.get(node, stringFrom("ParentIndexNumber").view()), 1)
-    track.year = doc.asI32Or(doc.get(node, stringFrom("ProductionYear").view()), 0)
-    track.duration = doc.asF64Or(doc.get(node, stringFrom("RunTimeTicks").view()), 0.0f64) / 10000000.0f64
-    [i32] genres{doc.get(node, stringFrom("Genres").view())}
-    for([i32 mut] g{0}; g < doc.count(genres) && g < 3; ++g) {
-      [String] one{doc.text(doc.at(genres, g)).trim().toOwned()}
-      track.genre = genre_added(track.genre, one)
-    }
-    [i32] source{doc.at(doc.get(node, stringFrom("MediaSources").view()), 0)}
-    if(source >= 0) {
-      track.format = doc.text(doc.get(source, stringFrom("Container").view())).toAsciiUpper()
-      track.bitrate = doc.asI32Or(doc.get(source, stringFrom("Bitrate").view()), 0) / 1000
-      [i32] streams{doc.get(source, stringFrom("MediaStreams").view())}
-      [mut] stream{doc.firstChild(streams)}
-      while(stream >= 0) {
-        if(doc.text(doc.get(stream, stringFrom("Type").view())).equalsText("Audio")) {
-          track.sampleRate = doc.asI32Or(doc.get(stream, stringFrom("SampleRate").view()), 0)
-        }
-        stream = doc.nextSibling(stream)
-      }
-    }
-    track.location = own(this.jellyfinUrl) + stringFrom("/Audio/") + id + stringFrom("/stream?static=true&api_key=") +
-                     own(this.jellyfinKey)
-    [StringView] albumId{doc.text(doc.get(node, stringFrom("AlbumId").view()))}
-    if(albumId.count() > 0) {
-      track.artLocation = own(this.jellyfinUrl) + stringFrom("/Items/") + albumId.toOwned() +
-                          stringFrom("/Images/Primary?maxWidth=320&api_key=") + own(this.jellyfinKey)
-    }
-    return(track)
+    return(jellyfin_track_from_json(doc, node, this.jellyfinUrl, this.jellyfinKey))
   }
 
   // --- Keeping state between runs -------------------------------------------------------------------------------
@@ -4776,7 +4481,7 @@ Lur() {
   // Whether every source that is on has been read: nothing connecting, nothing still arriving.
   [bool effects(none)]
   settled() {
-    [mut] still{this.jobsFlying > 0 || this.jobNext < this.jobKinds.count()}
+    [mut] still{this.jobs.isBusy()}
     for([i32 mut] s{0}; s < this.sources.count(); ++s) {
       if(this.sources[s].on && (this.sources[s].status == SourceStatus.connecting || this.sources[s].loading)) {
         still = true
@@ -5184,13 +4889,7 @@ Lur() {
   // The genres of an item of a Plex list: the tags of its Genre entries.
   [String effects(heap_alloc)]
   plexTags([Document] doc, [i32] node) {
-    [mut] out{String{}}
-    [i32] tags{doc.get(node, stringFrom("Genre").view())}
-    for([i32 mut] g{0}; g < doc.count(tags) && g < 3; ++g) {
-      [String] one{doc.text(doc.get(doc.at(tags, g), stringFrom("tag").view())).trim().toOwned()}
-      out = genre_added(out, one)
-    }
-    return(out)
+    return(plex_tags(doc, node))
   }
 
   // The genres kept for an album, or else for an artist; "" when the server named none for either (yet).
@@ -5212,22 +4911,8 @@ Lur() {
   // Asks for the albums (kind 9) or the artists (8) of library `shelf` from `start` on.
   [mut effects(heap_alloc)]
   plexAskGenres([i32] shelf, [i32] kind, [i32] start) {
-    [mut] key{stringFromI32(this.plexRun)}
-    key.append("|")
-    key = key + stringFromI32(shelf)
-    key.append("|")
-    key = key + stringFromI32(kind)
-    key.append("|")
-    key = key + stringFromI32(start)
-    [mut] url{own(this.plexUrl)}
-    url.append("/library/sections/")
-    url = url + stringFromI32(shelf)
-    url.append("/all?type=")
-    url = url + stringFromI32(kind)
-    url.append("&X-Plex-Container-Start=")
-    url = url + stringFromI32(start)
-    url.append("&X-Plex-Container-Size=")
-    url = url + stringFromI32(page_size())
+    [String] key{plex_genres_page_key(this.plexRun, shelf, kind, start)}
+    [String] url{plex_genres_page_url(this.plexUrl, shelf, kind, start, page_size())}
     this.enqueue(RequestKind.plexGenresPage, key, url)
   }
 
@@ -5308,33 +4993,9 @@ Lur() {
     if(id.count() == 0 || this.plexUrl.count() == 0) {
       return()
     }
-    [mut] link{own(this.plexUrl) + stringFrom("/:/timeline?ratingKey=")}
-    link = link + id
-    link.append("&key=%2Flibrary%2Fmetadata%2F")
-    link = link + id
-    if(state == TimelineState.playing) {
-      link.append("&state=playing")
-    }
-    if(state == TimelineState.paused) {
-      link.append("&state=paused")
-    }
-    if(state == TimelineState.stopped) {
-      link.append("&state=stopped")
-    }
-    link.append("&time=")
-    link = link + stringFromI32(convert<i32>(most(0.0f64, seconds) * 1000.0f64))
-    if(length > 0.0f64) {
-      link.append("&duration=")
-      link = link + stringFromI32(convert<i32>(length * 1000.0f64))
-    }
-    if(continuing) {
-      link.append("&continuing=1")
-    }
+    [String] link{plex_timeline_url(this.plexUrl, id, state, seconds, length, continuing)}
     // Who is playing, for the server's list of what plays now.
-    [mut] headers{this.plexHeaders()}
-    headers.append("\nX-Plex-Session-Identifier: ")
-    headers = headers + own(this.plexAuth.client)
-    headers.append("\nX-Plex-Device-Name: Lur\nX-Plex-Device: Mac\nX-Plex-Platform: macOS\nX-Plex-Version: 1.0")
+    [String] headers{plex_timeline_headers(this.plexHeaders(), this.plexAuth.client)}
     // The answer to a stop is followed by a look at the track's count.
     [mut] about{String{}}
     if(state == TimelineState.stopped) {
@@ -5420,8 +5081,7 @@ Lur() {
     }
     [String] id{about.view().splitPart(stringFrom(":").view(), 1).toOwned()}
     if(id.count() > 0) {
-      [mut] link{own(this.plexUrl) + stringFrom("/library/metadata/")}
-      link = link + id
+      [String] link{plex_metadata_url(this.plexUrl, id)}
       this.trackRequest(http_get(link, this.plexHeaders()), RequestKind.plexMetadata, about)
     }
   }
@@ -5687,8 +5347,8 @@ Lur() {
       this.plexOpenSignPage()
     }
     if(pressed == HitKind.setShelf) {
-      if(index >= 0 && index < this.plexShelfOn.count()) {
-        this.setPlexShelf(index, this.plexShelfOn[index] == 0)
+      if(index >= 0 && index < this.plexShelves.count()) {
+        this.setPlexShelf(index, this.plexShelves[index].on == 0)
       }
     }
     if(pressed == HitKind.setServer) {
@@ -6039,7 +5699,7 @@ Lur() {
       return()
     }
     if(s == 1 && this.settings.plexRows > 0) {
-      this.settings.drawShelves(top, this.plexShelfNames, this.plexShelfTotals, this.plexShelfOn, lcd)
+      this.settings.drawShelves(top, this.plexShelves, lcd)
     }
     this.settings.drawServerCardBody(s, top, grown, savedUrl, savedSecret, this.sources[s].on, this.sources[s].status,
                                      this.sources[s].loading, this.sources[s].server, this.sources[s].problem,

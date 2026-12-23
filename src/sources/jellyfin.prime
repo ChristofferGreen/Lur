@@ -1,0 +1,145 @@
+// Pure helpers for the Jellyfin music source: headers, URL/key builders, and JSON parsers.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/json/*
+
+// Request headers for Jellyfin calls.
+[String effects(heap_alloc)]
+jellyfin_headers([String] apiKey) {
+  [mut] headers{stringFrom("Accept: application/json\nX-Emby-Token: ")}
+  headers = headers + apiKey
+  return(headers)
+}
+
+// Key for a queued Jellyfin library page job: "run|start|tries".
+[String effects(heap_alloc)]
+jellyfin_library_page_key([i32] run, [i32] start, [i32] tries) {
+  [mut] key{stringFromI32(run)}
+  key.append("|")
+  key = key + stringFromI32(start)
+  key.append("|")
+  key = key + stringFromI32(tries)
+  return(key)
+}
+
+// URL for one page of audio items in a Jellyfin user's library.
+[String effects(heap_alloc)]
+jellyfin_library_page_url([String] baseUrl, [String] userId, [i32] start, [i32] pageSize) {
+  [mut] url{baseUrl}
+  url.append("/Users/")
+  url = url + userId
+  // Album by album, so that an album is whole as soon as its page is here.
+  url.append("/Items?IncludeItemTypes=Audio&Recursive=true&Fields=MediaSources,Genres")
+  url.append("&SortBy=AlbumArtist,Album,ParentIndexNumber,IndexNumber,SortName&StartIndex=")
+  url = url + stringFromI32(start)
+  url.append("&Limit=")
+  url = url + stringFromI32(pageSize)
+  return(url)
+}
+
+// Key for a queued Jellyfin playlist page job: "run|start|id".
+[String effects(heap_alloc)]
+jellyfin_playlist_page_key([i32] run, [i32] start, [StringView] id) {
+  [mut] key{stringFromI32(run)}
+  key.append("|")
+  key = key + stringFromI32(start)
+  key.append("|")
+  key = key + id.toOwned()
+  return(key)
+}
+
+// URL for one page of items from a Jellyfin playlist.
+[String effects(heap_alloc)]
+jellyfin_playlist_page_url([String] baseUrl, [String] remoteId, [String] userId, [i32] start, [i32] pageSize) {
+  [mut] url{baseUrl}
+  url.append("/Playlists/")
+  url = url + remoteId
+  url.append("/Items?UserId=")
+  url = url + userId
+  url.append("&StartIndex=")
+  url = url + stringFromI32(start)
+  url.append("&Limit=")
+  url = url + stringFromI32(pageSize)
+  return(url)
+}
+
+// URL listing all playlists for a Jellyfin user.
+[String effects(heap_alloc)]
+jellyfin_playlists_url([String] baseUrl, [String] userId) {
+  [mut] url{baseUrl}
+  url.append("/Users/")
+  url = url + userId
+  url.append("/Items?IncludeItemTypes=Playlist&Recursive=true")
+  return(url)
+}
+
+// Parses a Jellyfin `Items` audio node into a `Track`.
+[Track effects(heap_alloc)]
+jellyfin_track_from_json([Document] doc, [i32] node, [String] baseUrl, [String] apiKey) {
+  [mut] track{Track{}}
+  [String] id{doc.text(doc.get(node, stringFrom("Id").view())).toOwned()}
+  track.key = stringFrom("2:") + id
+  track.source = SourceKind.jellyfin
+  track.title = doc.text(doc.get(node, stringFrom("Name").view())).toOwned()
+  track.album = doc.text(doc.get(node, stringFrom("Album").view())).toOwned()
+  track.albumArtist = doc.text(doc.get(node, stringFrom("AlbumArtist").view())).toOwned()
+  [i32] artists{doc.get(node, stringFrom("Artists").view())}
+  if(doc.count(artists) > 0) {
+    track.artist = doc.text(doc.at(artists, 0)).toOwned()
+  } else {
+    track.artist = track.albumArtist
+  }
+  track.number = doc.asI32Or(doc.get(node, stringFrom("IndexNumber").view()), 0)
+  track.disc = doc.asI32Or(doc.get(node, stringFrom("ParentIndexNumber").view()), 1)
+  track.year = doc.asI32Or(doc.get(node, stringFrom("ProductionYear").view()), 0)
+  track.duration = doc.asF64Or(doc.get(node, stringFrom("RunTimeTicks").view()), 0.0f64) / 10000000.0f64
+  [i32] genres{doc.get(node, stringFrom("Genres").view())}
+  for([i32 mut] g{0}; g < doc.count(genres) && g < 3; ++g) {
+    [String] one{doc.text(doc.at(genres, g)).trim().toOwned()}
+    track.genre = genre_added(track.genre, one)
+  }
+  [i32] source{doc.at(doc.get(node, stringFrom("MediaSources").view()), 0)}
+  if(source >= 0) {
+    track.format = doc.text(doc.get(source, stringFrom("Container").view())).toAsciiUpper()
+    track.bitrate = doc.asI32Or(doc.get(source, stringFrom("Bitrate").view()), 0) / 1000
+    [i32] streams{doc.get(source, stringFrom("MediaStreams").view())}
+    [mut] stream{doc.firstChild(streams)}
+    while(stream >= 0) {
+      if(doc.text(doc.get(stream, stringFrom("Type").view())).equalsText("Audio")) {
+        track.sampleRate = doc.asI32Or(doc.get(stream, stringFrom("SampleRate").view()), 0)
+      }
+      stream = doc.nextSibling(stream)
+    }
+  }
+  track.location = baseUrl + stringFrom("/Audio/") + id + stringFrom("/stream?static=true&api_key=") + apiKey
+  [StringView] albumId{doc.text(doc.get(node, stringFrom("AlbumId").view()))}
+  if(albumId.count() > 0) {
+    track.artLocation = baseUrl + stringFrom("/Items/") + albumId.toOwned() +
+                        stringFrom("/Images/Primary?maxWidth=320&api_key=") + apiKey
+  }
+  return(track)
+}
+
+// Parses Jellyfin audio playlist entries from a user's `Items` response.
+[vector<Playlist> effects(heap_alloc)]
+jellyfin_parse_playlists([Document] doc, [i32] root) {
+  [vector<Playlist> mut] out{vector<Playlist>()}
+  [i32] items{doc.get(root, stringFrom("Items").view())}
+  [mut] node{doc.firstChild(items)}
+  while(node >= 0) {
+    [StringView] media{doc.text(doc.get(node, stringFrom("MediaType").view()))}
+    if(media.count() == 0 || media.equalsText("Audio")) {
+      [mut] playlist{Playlist{}}
+      playlist.remoteId = doc.text(doc.get(node, stringFrom("Id").view())).toOwned()
+      playlist.id = stringFrom("jellyfin-") + own(playlist.remoteId)
+      playlist.name = doc.text(doc.get(node, stringFrom("Name").view())).toOwned()
+      playlist.source = SourceKind.jellyfin
+      playlist.loaded = false
+      out.push(playlist)
+    }
+    node = doc.nextSibling(node)
+  }
+  return(out)
+}

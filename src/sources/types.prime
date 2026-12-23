@@ -1,0 +1,111 @@
+// Shared types for source requests, paged library fetch jobs, and Plex library shelves.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+
+// An HTTP request currently in flight: its handle, what it is for, and a key (e.g. a playlist id or paging tuple).
+[struct]
+InFlightRequest() {
+  [u64 mut] handle{0}
+  [RequestKind mut] kind{RequestKind.coverDownload}
+  [String mut] key{String{}}
+}
+
+// One queued HTTP fetch job waiting for a slot in the paged library reader.
+[struct]
+FetchJob() {
+  [RequestKind mut] kind{RequestKind.coverDownload}
+  [String mut] key{String{}}
+  [String mut] url{String{}}
+}
+
+// One music library ("shelf") on a Plex Media Server: Plex's numeric id, its display name, its lasting UUID,
+// total track count (-1 until known), how many tracks have been loaded, whether it is enabled (1) or left out (0),
+// and how far (track offset) pages have been requested.
+[struct]
+PlexShelf() {
+  [i32 mut] id{0}
+  [String mut] name{String{}}
+  [String mut] uuid{String{}}
+  [i32 mut] total{-1}
+  [i32 mut] loaded{0}
+  [i32 mut] on{0}
+  [i32 mut] asked{0}
+}
+
+// FIFO queue of paged server fetch jobs with a concurrency counter (`flying`).
+// Consumed from index `next` forward and compacted automatically when drained or filtered.
+[struct]
+JobQueue() {
+  [vector<FetchJob> mut] jobs{vector<FetchJob>()}
+  [i32 mut] next{0}
+  [i32 mut] flying{0}
+
+  [mut effects(heap_alloc)]
+  enqueue([RequestKind] kind, [String copy] key, [String copy] url) {
+    this.jobs.push(FetchJob{[kind] kind, [key] key, [url] url})
+  }
+
+  [bool effects(none)]
+  hasNext() {
+    return(this.next < this.jobs.count())
+  }
+
+  [bool effects(none)]
+  isBusy() {
+    return(this.flying > 0 || this.next < this.jobs.count())
+  }
+
+  [FetchJob mut effects(heap_alloc)]
+  popNext() {
+    [FetchJob] job{this.jobs[this.next]}
+    this.next = this.next + 1
+    if(this.next > 0 && this.next >= this.jobs.count()) {
+      this.jobs = vector<FetchJob>()
+      this.next = 0
+    }
+    return(job)
+  }
+
+  // Drops all waiting jobs belonging to source code `sourceCode` (1 Plex, 2 Jellyfin).
+  [mut effects(heap_alloc)]
+  clearForSource([i32] sourceCode) {
+    [vector<FetchJob> mut] kept{vector<FetchJob>()}
+    for([i32 mut] i{this.next}; i < this.jobs.count(); ++i) {
+      if(request_kind_code(this.jobs[i].kind) / 10 != sourceCode) {
+        kept.push(this.jobs[i])
+      }
+    }
+    this.jobs = kept
+    this.next = 0
+  }
+
+  // Drops waiting Plex library page jobs for a specific reading run and shelf; returns how many were dropped.
+  [i32 mut effects(heap_alloc)]
+  clearForPlexShelf([i32] run, [i32] shelf) {
+    [vector<FetchJob> mut] kept{vector<FetchJob>()}
+    [mut] prefix{stringFromI32(run)}
+    prefix.append("|")
+    prefix = prefix + stringFromI32(shelf)
+    prefix.append("|")
+    [mut] dropped{0}
+    for([i32 mut] i{this.next}; i < this.jobs.count(); ++i) {
+      if(this.jobs[i].kind == RequestKind.plexLibraryPage && this.jobs[i].key.view().startsWith(prefix.view())) {
+        dropped = dropped + 1
+      } else {
+        kept.push(this.jobs[i])
+      }
+    }
+    this.jobs = kept
+    this.next = 0
+    return(dropped)
+  }
+
+  [mut effects(none)]
+  clear() {
+    this.jobs = vector<FetchJob>()
+    this.next = 0
+    this.flying = 0
+  }
+}
