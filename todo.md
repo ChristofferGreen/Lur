@@ -9,11 +9,7 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 2: Automated Test Architecture & CI
 
-### T7 — Add `tools/check.sh` verification entry point and GitHub Actions CI
-- **Scope:** Add `tools/check.sh` that runs: (1) `primec --test` across `tests/unit/`, (2) `primec --lint=raise`, (3) headless scenario tests, and (4) `appkit` build (when on macOS). Add `.github/workflows/ci.yml` invoking the check suite.
-- **Acceptance criteria:**
-  - Running `tools/check.sh` locally exits `0` and clearly reports each stage.
-  - `.github/workflows/ci.yml` is valid YAML and mirrors `tools/check.sh`.
+*(All Phase 2 items complete — see `completed.md`.)*
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 

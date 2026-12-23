@@ -8,3 +8,4 @@
 - 2026-12-23 (`7ba1a27`) — T6: Add 13 HTTP integration tests (`tests/integration/test_servers.py`) against `tools/serve_demo_servers.py`
 - 2026-12-23 (`cf8f1e3`) — T5: Add 6-scenario headless SVG assertion suite (`tests/headless/run_scenarios.py`) and make `cairocffi` import lazy in `tools/make_demo_library.py`
 - 2026-12-23 (`0009859`) — T4: Add 16 `primec --test` unit tests in `tests/unit/` (`genre_test.prime`, `text_test.prime`, `model_test.prime`)
+- 2026-12-23 (`c262b8f`) — T7: Add `tools/check.sh` verification entry point and `.github/workflows/ci.yml` (`--lint=raise` opt-in via `--with-lint` due to pre-existing hang)
