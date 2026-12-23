@@ -1,0 +1,265 @@
+// Deterministic concurrent VM tests for bounded-channel and lexical worker protocols.
+
+import /std/test/*
+import /std/sync/*
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/text/string_map/*
+import /std/ui/native/*
+import<"../../src/domain/genre.prime">
+import<"../../src/domain/model.prime">
+import<"../../src/workers/indexer.prime">
+
+// Minimal plain artwork protocol structs mirroring src/workers/artwork.prime
+// without pulling in /std/ui/native/* or /std/ui/canvas/* host symbols.
+[struct]
+ArtJob() {
+  [String mut] albumKey{String{}}
+  [i32 mut] generation{0}
+  [bool mut] cacheOnly{false}
+}
+
+[struct]
+ArtResult() {
+  [String mut] albumKey{String{}}
+  [u64 mut] imageHandle{0}
+  [i32 mut] generation{0}
+  [bool mut] accepted{false}
+}
+
+[Track effects(heap_alloc)]
+make_worker_track([String copy] key, [SourceKind] source, [String copy] title, [String copy] artist,
+                  [String copy] album, [i32] number, [f64] duration) {
+  [Track mut] t{Track{}}
+  t.key = key
+  t.source = source
+  t.title = title
+  t.artist = artist
+  t.album = album
+  t.number = number
+  t.duration = duration
+  return(t)
+}
+
+[IndexJob effects(heap_alloc)]
+make_index_job([i32] generation, [vector<Track> copy] tracks) {
+  [IndexJob mut] job{IndexJob{}}
+  job.generation = generation
+  job.tracks = tracks
+  return(job)
+}
+
+[ArtJob effects(heap_alloc)]
+make_art_job([String copy] albumKey, [i32] generation, [bool] cacheOnly) {
+  [ArtJob mut] job{ArtJob{}}
+  job.albumKey = albumKey
+  job.generation = generation
+  job.cacheOnly = cacheOnly
+  return(job)
+}
+
+[bool effects(none)]
+is_current_generation([i32] resultGen, [i32] latestGen) {
+  return(resultGen >= latestGen)
+}
+
+[effects(heap_alloc, channel)]
+art_protocol_worker_run([Channel<ArtJob>] jobs, [Channel<ArtResult>] done) {
+  [bool mut] open{true}
+  while(open) {
+    pick(jobs.receive()) {
+      none {
+        open = false
+      }
+      some(job) {
+        [ArtResult mut] result{ArtResult{}}
+        result.albumKey = job.albumKey
+        result.generation = job.generation
+        result.imageHandle = convert<u64>(job.generation * 100)
+        result.accepted = !job.cacheOnly
+        done.trySend(result)
+      }
+    }
+  }
+}
+
+[test void effects(heap_alloc, channel)]
+test_index_job_channel_backpressure() {
+  [Channel<IndexJob>] jobs{[capacity] 2}
+
+  // Empty receive returns none.
+  [bool mut] sawEmpty{false}
+  pick(jobs.tryReceive()) {
+    none {
+      sawEmpty = true
+    }
+    some(ignored) {
+      sawEmpty = false
+    }
+  }
+  check(sawEmpty)
+
+  [vector<Track>] emptyTracks{vector<Track>()}
+  check(jobs.trySend(make_index_job(1, emptyTracks)))
+  check(jobs.trySend(make_index_job(2, emptyTracks)))
+  // Bounded at capacity 2: third trySend must fail without blocking.
+  check(!jobs.trySend(make_index_job(3, emptyTracks)))
+
+  // Drain one item and verify its generation.
+  [i32 mut] firstGen{-1}
+  pick(jobs.tryReceive()) {
+    none {
+      firstGen = -1
+    }
+    some(job) {
+      firstGen = job.generation
+    }
+  }
+  check(firstGen == 1)
+
+  // Space is freed: retry trySend succeeds.
+  check(jobs.trySend(make_index_job(3, emptyTracks)))
+  jobs.close()
+
+  // Remaining items drain in FIFO order, followed by none.
+  [vector<i32> mut] drained{vector<i32>()}
+  [bool mut] open{true}
+  while(open) {
+    pick(jobs.tryReceive()) {
+      none {
+        open = false
+      }
+      some(job) {
+        drained.push(job.generation)
+      }
+    }
+  }
+  check(drained.count() == 2)
+  check(drained[0] == 2)
+  check(drained[1] == 3)
+}
+
+[test void effects(heap_alloc, task, channel)]
+test_index_worker_stale_generation_and_shutdown() {
+  [Channel<IndexJob>] jobs{[capacity] 4}
+  [Channel<IndexResult>] done{[capacity] 4}
+
+  [Task<void>] worker{[spawn] index_worker_run(jobs, done)}
+
+  // Generation 1: 1 track.
+  [vector<Track> mut] gen1Tracks{vector<Track>()}
+  gen1Tracks.push(make_worker_track(stringFrom("0:g1-1"), SourceKind.local, stringFrom("Old Track"),
+                                    stringFrom("Old Artist"), stringFrom("Old Album"), 1, 120.0f64))
+  check(jobs.trySend(make_index_job(1, gen1Tracks)))
+
+  // Generation 2: 2 tracks across 2 albums and 2 artists (inserted out of alphabetical order).
+  [vector<Track> mut] gen2Tracks{vector<Track>()}
+  gen2Tracks.push(make_worker_track(stringFrom("0:g2-z"), SourceKind.local, stringFrom("Zeta Song"),
+                                    stringFrom("The Zeta"), stringFrom("Zeta Album"), 1, 200.0f64))
+  gen2Tracks.push(make_worker_track(stringFrom("0:g2-a"), SourceKind.local, stringFrom("Alpha Song"),
+                                    stringFrom("Alpha Artist"), stringFrom("Alpha Album"), 1, 180.0f64))
+  check(jobs.trySend(make_index_job(2, gen2Tracks)))
+
+  jobs.close()
+  wait(worker)
+
+  [i32 mut] staleCount{0}
+  [i32 mut] acceptedCount{0}
+  [Library mut] latestLibrary{Library{}}
+  [i32 mut] latestGen{0}
+  [i32] targetGen{2}
+
+  [bool mut] draining{true}
+  while(draining) {
+    pick(done.tryReceive()) {
+      none {
+        draining = false
+      }
+      some(result) {
+        if(!is_current_generation(result.generation, targetGen)) {
+          staleCount = staleCount + 1
+        } else {
+          acceptedCount = acceptedCount + 1
+          latestGen = result.generation
+          latestLibrary = result.library
+        }
+      }
+    }
+  }
+
+  check(staleCount == 1)
+  check(acceptedCount == 1)
+  check(latestGen == 2)
+  check(latestLibrary.tracks.count() == 2)
+  check(latestLibrary.albums.count() == 2)
+  check(latestLibrary.artists.count() == 2)
+  check(latestLibrary.artists[0].equalsText("Alpha Artist"))
+  check(latestLibrary.artists[1].equalsText("The Zeta"))
+}
+
+[test void effects(heap_alloc, task, channel)]
+test_index_worker_empty_shutdown() {
+  [Channel<IndexJob>] jobs{[capacity] 2}
+  [Channel<IndexResult>] done{[capacity] 2}
+
+  [Task<void>] worker{[spawn] index_worker_run(jobs, done)}
+  jobs.close()
+  wait(worker)
+
+  [bool mut] empty{false}
+  pick(done.tryReceive()) {
+    none {
+      empty = true
+    }
+    some(ignored) {
+      empty = false
+    }
+  }
+  check(empty)
+}
+
+[test void effects(heap_alloc, task, channel)]
+test_art_protocol_backpressure_and_generation() {
+  [Channel<ArtJob>] jobs{[capacity] 2}
+  [Channel<ArtResult>] done{[capacity] 2}
+
+  // Backpressure on bounded art job channel.
+  check(jobs.trySend(make_art_job(stringFrom("0:a/one"), 1, false)))
+  check(jobs.trySend(make_art_job(stringFrom("0:b/two"), 2, false)))
+  check(!jobs.trySend(make_art_job(stringFrom("0:c/three"), 3, false)))
+
+  [Task<void>] worker{[spawn] art_protocol_worker_run(jobs, done)}
+  jobs.close()
+  wait(worker)
+
+  [i32 mut] staleCount{0}
+  [i32 mut] acceptedCount{0}
+  [String mut] acceptedKey{String{}}
+  [u64 mut] acceptedHandle{0}
+  [i32] currentGen{2}
+
+  [bool mut] draining{true}
+  while(draining) {
+    pick(done.tryReceive()) {
+      none {
+        draining = false
+      }
+      some(result) {
+        if(!is_current_generation(result.generation, currentGen)) {
+          staleCount = staleCount + 1
+        } else {
+          acceptedCount = acceptedCount + 1
+          acceptedKey = result.albumKey
+          acceptedHandle = result.imageHandle
+          check(result.accepted)
+        }
+      }
+    }
+  }
+
+  check(staleCount == 1)
+  check(acceptedCount == 1)
+  check(acceptedKey.equalsText("0:b/two"))
+  check(acceptedHandle == 200u64)
+}
