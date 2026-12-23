@@ -11,3 +11,4 @@
 - 2026-12-23 (`c262b8f`) — T7: Add `tools/check.sh` verification entry point and `.github/workflows/ci.yml` (`--lint=raise` opt-in via `--with-lint` due to pre-existing hang)
 - 2026-12-23 (`eeabaf1`) — T8: Replace magic state/command integers with typed enums (`CommandId`, `InputFocus`, `SeekStyle`, `SeekBare`, `SeekColor`, `TimelineState`, `RequestKind`)
 - 2026-12-23 (`54115ae`) — T9: Extract Plex OAuth sign-in & server probing into `src/sources/plex_auth.prime` (`PlexSignPhase`, `PlexServerCandidate`, `PlexProbeEntry`, `PlexAuthState`)
+- 2026-12-23 (`c58b279`) — T10: Extract Settings window state & rendering into `src/ui/settings_view.prime` (`ChipRect`, `SettingsState`; `app.prime` -887 lines)

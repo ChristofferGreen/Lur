@@ -13,13 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T10 — Extract Settings window state & rendering into `src/ui/settings_view.prime`
-- **Scope:** Move the Settings window canvas/field/draft/pointer state and drawing/hit-testing logic out of `src/app.prime` into `src/ui/settings_view.prime`. Introduce `SettingsState` and `ChipRect` (replacing parallel vectors `chipX`, `chipRow`, `chipWidth`).
-- **Acceptance criteria:**
-  - `src/ui/settings_view.prime` owns Settings window state and rendering.
-  - Parallel chip vectors are replaced by `vector<ChipRect>`.
-  - Headless `12-sources` / `13-plex-servers` scenarios and `appkit` build pass.
-
 ### T11 — Extract seek bar rendering, config & context menu into `src/ui/seekbar_view.prime`
 - **Scope:** Move seek bar drawing (`drawSeekBar`, `drawSeekBare`, `drawSeekThin`, `seekTop`, `seekAccent`, seek tooltip), seek menu setup/command handling, and `seekStyle`/`seekMirror`/`seekLive`/`seekColor`/`seekRemaining`/`seekTip`/`seekBare` fields into `src/ui/seekbar_view.prime` behind a `SeekBarConfig` struct.
 - **Acceptance criteria:**
