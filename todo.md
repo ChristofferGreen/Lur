@@ -13,13 +13,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 ## Phase 3: Decompose `src/app.prime` & Strengthen Types
 
-### T9 — Extract Plex OAuth sign-in & server probing into `src/sources/plex_auth.prime`
-- **Scope:** Move Plex sign-in state and methods out of `src/app.prime` into `src/sources/plex_auth.prime` with a `PlexSignPhase` enum (`0..5`), a `PlexServerCandidate` struct (replacing parallel vectors `plexServerNames`, `plexServerNotes`, `plexServerTokens`, `plexServerLinks`), and a `PlexAuthState` struct composed onto `Lur`.
-- **Acceptance criteria:**
-  - All Plex sign-in/probing logic and state live in `src/sources/plex_auth.prime`.
-  - Parallel server vectors are replaced by `vector<PlexServerCandidate>`.
-  - Headless `13-plex-servers` scenario and `appkit` build pass.
-
 ### T10 — Extract Settings window state & rendering into `src/ui/settings_view.prime`
 - **Scope:** Move the Settings window canvas/field/draft/pointer state and drawing/hit-testing logic out of `src/app.prime` into `src/ui/settings_view.prime`. Introduce `SettingsState` and `ChipRect` (replacing parallel vectors `chipX`, `chipRow`, `chipWidth`).
 - **Acceptance criteria:**
