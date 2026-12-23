@@ -19,16 +19,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 Follows PrimeStruct's strict lexical structured-concurrency philosophy: no escaping tasks, no dynamic spawning inside UI callbacks (no `effects(task)` on `Lur.handle()` / `Lur.draw()`), fixed workers owned by `main()`, bounded channels for backpressure, and deterministic VM tests.
 
-### T16 — PrimeStruct runtime prerequisites for GUI structured concurrency
-- **Scope:** Track and integrate the minimal PrimeStruct runtime additions needed for static-topology GUI workers (coordinated in `external/PrimeStruct`, not weakened to allow detached tasks):
-  - Non-blocking `Channel<T>.trySend(value)` and `Channel<T>.tryReceive()`
-  - Thread-safe `ps_ui_wake()` posting a wake event to `wait_ui_event()`
-  - Optional split `Sender<T>` / `Receiver<T>` channel endpoints for compile-time ownership enforcement
-  - Thread-safe pure image/artwork decoding (`decode_image`, `image_accent`, `media_artwork` returning sendable `ImageData`) separated from main-thread AppKit upload
-- **Acceptance criteria:**
-  - `external/PrimeStruct` submodule exposes `trySend`, `tryReceive`, `ps_ui_wake()`, and thread-safe image/artwork decoding with main-thread checks preserved on UI mutations.
-  - No `Task<T>` escape rules or `effects(task)` requirements are weakened.
-
 ### T17 — Offload cover loading & accent calculation to a `main()`-owned artwork worker
 - **Scope:** Spawn a single lexically-owned artwork worker in `src/main.prime` connected to `Lur` via bounded `artJobs` / `artDone` channels (`trySend` / `tryReceive` + `ps_ui_wake()`). Remove synchronous `load_image` and `media_artwork` calls from `draw()` / `loadCover()` so painting never stalls on disk I/O or decoding. Close `artJobs` and `wait()` the worker cleanly before `ps_ui_quit()`.
 - **Acceptance criteria:**
