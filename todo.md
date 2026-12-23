@@ -23,13 +23,6 @@ Each item (`T1`–`T23`) is scoped to land cleanly in a single worktree.
 
 Uses PrimeStruct's `[extern(...)]` FFI strictly at the edges for OS and C library capabilities—with header `static_assert` ABI checks, `effects(ffi)`, RAII `[opaque handle destroy(...)]` wrappers, and explicit `thread_safe` / `main_thread_only` annotations. Never wrap OS thread creation (`pthread_create`, `std::thread`, GCD) or invoke PrimeStruct callbacks from foreign threads.
 
-### T21 — Decouple HTTP transport from `ps_ui_*` via a `thread_safe` C FFI client + `main()`-owned HTTP worker
-- **Scope:** Replace `ps_ui_http_*` usage with a small, synchronous, `thread_safe` C FFI HTTP client (e.g., `libcurl` or a thin C shim with `[opaque handle destroy(...)]`, `effects(ffi)`) driven by a lexically-owned PrimeStruct HTTP worker spawned in `src/main.prime` over bounded `httpJobs` / `httpDone` channels + `ps_ui_wake()`. Preserve fixture-based HTTP testing for the headless backend so `tests/headless/` and `tests/integration/` continue working without live servers.
-- **Acceptance criteria:**
-  - No UI callback makes foreign HTTP calls directly or registers completion callbacks on foreign/GCD threads.
-  - HTTP transport is decoupled from `ps_ui_*` and owned by a single `main()`-scoped worker joined cleanly before `ps_ui_quit()`.
-  - Headless fixture scenarios, HTTP integration tests, and `appkit` build all pass.
-
 ### T22 — Store Plex/Jellyfin credentials in macOS Keychain via a foreign `.psa` library
 - **Scope:** Add a thin `[extern(abi="c")]` foreign library wrapper over `Security.framework` (`SecItem*`) for the `appkit` build, paired with an in-memory/no-op stub for `headless` tests. Migrate existing Plex/Jellyfin tokens and API keys out of plaintext preferences into Keychain while keeping `Lur`'s credential logic behind a safe PrimeStruct interface.
 - **Acceptance criteria:**

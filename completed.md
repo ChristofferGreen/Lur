@@ -22,3 +22,4 @@
 - 2026-12-23 (`af0c5f6`) — T18: Offload `Library.index()` to `main()`-owned indexer worker (`src/workers/indexer.prime`) with `stagingLibrary` snapshot swap + `ps_ui_wake()`
 - 2026-12-23 (`dc98cb9`) — T19: Add deterministic concurrent VM tests (`tests/unit/workers_test.prime`) verified across `PRIMESTRUCT_VM_SCHEDULE_SEED=1,2,3,7,42`
 - 2026-12-23 (`d7d1e9a`) — T20: Bind `NativeUi.h` via `[extern(abi="c")]` (`src/ffi/native_ui_abi.prime`) with `[thread_safe]`/`[main_thread_only]` annotations and RAII `ManagedWaveform`
+- 2026-12-23 (`74c6573`) — T21: Decouple HTTP transport via `thread_safe` C FFI (`native/lur_http_{curl,fixtures}.c`, `src/ffi/http.prime`) + `main()`-owned HTTP worker (`src/workers/http_worker.prime`)
