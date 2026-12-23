@@ -1,0 +1,991 @@
+// The settings window: its state, chip layout, hit-testing, and rendering.
+//
+// A second window Lur draws itself, in the player's skin: a card for each source with how it is doing, its switch
+// and the details it needs. The text is typed into real text fields that sit on the canvas, so paste, selection
+// and undo work as they do everywhere; Lur draws the wells around them. Nothing waits for a Save: a folder is used
+// when it is chosen, a server when Connect (or Return) is pressed, and the card says what happened.
+
+import /std/collections/*
+import /std/text/*
+import /std/text/view/*
+import /std/math/*
+import /std/ui/native/*
+import /std/ui/canvas/*
+
+// Layout geometry of one Plex library chip in the settings window.
+[struct]
+ChipRect() {
+  [f64 mut] x{0.0f64}
+  [i32 mut] row{0}
+  [f64 mut] width{0.0f64}
+}
+
+// State for the Settings window: its canvas, the spots of its last frame, its pointer, text fields,
+// draft values, switch animations, and laid-out Plex library chips.
+[struct]
+SettingsState() {
+  [bool mut] requested{false}
+  [u64 mut] window{0}
+  [Painter mut] paint{Painter{}}
+  [vector<Hit> mut] hits{vector<Hit>()}
+  [f64 mut] x{-1.0f64}
+  [f64 mut] y{-1.0f64}
+  [HitKind mut] pressed{HitKind.none}
+  [i32 mut] pressedIndex{0}
+  [f64 mut] scale{1.0f64}
+  // The text fields on it, made once: a token has a field that hides it and one that shows it. `focus` is
+  // the one with the keyboard.
+  [u64 mut] musicField{0}
+  [u64 mut] plexUrlField{0}
+  [u64 mut] plexTokenField{0}
+  [u64 mut] plexTokenShown{0}
+  [u64 mut] jellyfinUrlField{0}
+  [u64 mut] jellyfinKeyField{0}
+  [u64 mut] jellyfinKeyShown{0}
+  [bool mut] plexReveal{false}
+  [bool mut] jellyfinReveal{false}
+  [u64 mut] focus{0}
+  // What the fields hold as it is typed; Connect makes it the source's setting.
+  [String mut] draftFolder{String{}}
+  [String mut] draftPlexUrl{String{}}
+  [String mut] draftPlexToken{String{}}
+  [String mut] draftJellyfinUrl{String{}}
+  [String mut] draftJellyfinKey{String{}}
+  // Where each source's switch is on its way from off (0) to on (1).
+  [vector<f64> mut] switchGlide{vector<f64>()}
+  // Plex library chips laid out in rows; `plexRows` is 0 when the card shows none.
+  [vector<ChipRect> mut] chips{vector<ChipRect>()}
+  [i32 mut] plexRows{0}
+
+  [bool effects(none)]
+  isOpen() {
+    return(this.window != 0u64)
+  }
+
+  // What the rows of libraries add to the height of the Plex card in the settings window.
+  [f64 effects(none)]
+  plexExtra() {
+    return(convert<f64>(this.plexRows) * 28.0f64)
+  }
+
+  [mut effects(none)]
+  clearHits() {
+    this.hits = vector<Hit>()
+  }
+
+  [mut effects(heap_alloc)]
+  addHit([f64] x, [f64] y, [f64] width, [f64] height, [HitKind] kind, [i32] index) {
+    this.hits.push(Hit{[x] x, [y] y, [width] width, [height] height, [kind] kind, [index] index, [extra] 0})
+  }
+
+  [i32 effects(none)]
+  hitAt([f64] x, [f64] y) {
+    [mut] found{-1}
+    for([i32 mut] i{0}; i < this.hits.count(); ++i) {
+      if(inside(x, y, this.hits[i].x, this.hits[i].y, this.hits[i].width, this.hits[i].height)) {
+        found = i
+      }
+    }
+    return(found)
+  }
+
+  [bool effects(none)]
+  hovered([f64] x, [f64] y, [f64] width, [f64] height) {
+    return(inside(this.x, this.y, x, y, width, height))
+  }
+
+  // The field shown in slot `f`: 0 the music folder, 1 and 2 the Plex address and token, 3 and 4 Jellyfin's address
+  // and API key.
+  [u64 effects(none)]
+  field([i32] f) {
+    [u64 mut] out{this.musicField}
+    if(f == 1) {
+      out = this.plexUrlField
+    }
+    if(f == 2) {
+      out = this.plexTokenField
+      if(this.plexReveal) {
+        out = this.plexTokenShown
+      }
+    }
+    if(f == 3) {
+      out = this.jellyfinUrlField
+    }
+    if(f == 4) {
+      out = this.jellyfinKeyField
+      if(this.jellyfinReveal) {
+        out = this.jellyfinKeyShown
+      }
+    }
+    return(out)
+  }
+
+  // The slot of a field, -1 for another control.
+  [i32 effects(none)]
+  slotOf([u64] widget) {
+    [mut] slot{-1}
+    if(widget == 0u64) {
+      return(slot)
+    }
+    if(widget == this.musicField) {
+      slot = 0
+    }
+    if(widget == this.plexUrlField) {
+      slot = 1
+    }
+    if(widget == this.plexTokenField || widget == this.plexTokenShown) {
+      slot = 2
+    }
+    if(widget == this.jellyfinUrlField) {
+      slot = 3
+    }
+    if(widget == this.jellyfinKeyField || widget == this.jellyfinKeyShown) {
+      slot = 4
+    }
+    return(slot)
+  }
+
+  [mut effects(heap_alloc)]
+  setDraft([i32] slot, [String copy] text) {
+    if(slot == 0) {
+      this.draftFolder = text
+    }
+    if(slot == 1) {
+      this.draftPlexUrl = text
+    }
+    if(slot == 2) {
+      this.draftPlexToken = text
+    }
+    if(slot == 3) {
+      this.draftJellyfinUrl = text
+    }
+    if(slot == 4) {
+      this.draftJellyfinKey = text
+    }
+  }
+
+  // Puts the field of slot `f` on its well; a token's field leaves room for SHOW.
+  [mut effects(none)]
+  placeField([i32] f) {
+    [f64 mut] width{settings_well_width(f) - 18.0f64}
+    if(f == 2 || f == 4) {
+      width = width - 44.0f64
+    }
+    this.paint.canvas.place(this.field(f), settings_well_x() + 9.0f64, settings_well_y(f, this.plexExtra()) + 2.0f64,
+                            width, 22.0f64)
+  }
+
+  // The address of server source `s` as Lur would ask it, from what is typed: "" while nothing names a host.
+  [String effects(heap_alloc)]
+  typedAddress([i32] s) {
+    if(s == 1) {
+      return(server_address(this.draftPlexUrl.view(), 32400))
+    }
+    return(server_address(this.draftJellyfinUrl.view(), 8096))
+  }
+
+  // Its token or API key from what is typed. A Plex address pasted whole carries its token with it.
+  [String effects(heap_alloc)]
+  typedSecret([i32] s) {
+    if(s == 1) {
+      [String] token{token_in(this.draftPlexToken.view())}
+      if(token.count() == 0 && this.draftPlexUrl.view().contains(stringFrom("X-Plex-Token=").view())) {
+        return(token_in(this.draftPlexUrl.view()))
+      }
+      return(token)
+    }
+    return(this.draftJellyfinKey.view().trim().toOwned())
+  }
+
+  [mut effects(heap_alloc)]
+  ensureFields([u64] ink) {
+    if(this.musicField == 0u64) {
+      this.musicField = plain_text_field(music_folder(), String{}, false, 12.5f64, ink)
+      this.plexUrlField = plain_text_field(stringFrom("192.168.1.20 or plex.example.com"), String{}, false, 12.5f64, ink)
+      this.plexTokenField = plain_text_field(stringFrom("Paste your X-Plex-Token"), String{}, true, 12.5f64, ink)
+      this.plexTokenShown = plain_text_field(stringFrom("Paste your X-Plex-Token"), String{}, false, 12.5f64, ink)
+      this.jellyfinUrlField = plain_text_field(stringFrom("192.168.1.20 or jellyfin.example.com"), String{}, false,
+                                               12.5f64, ink)
+      this.jellyfinKeyField = plain_text_field(stringFrom("Paste an API key"), String{}, true, 12.5f64, ink)
+      this.jellyfinKeyShown = plain_text_field(stringFrom("Paste an API key"), String{}, false, 12.5f64, ink)
+    }
+  }
+
+  // Lays out Plex library chips in rows inside the settings window. When the row count changes, resizes the
+  // canvas design and re-places the Jellyfin fields below the Plex card.
+  [mut effects(heap_alloc)]
+  layoutChips([vector<String>] names, [vector<i32>] totals, [bool] show) {
+    if(!this.isOpen()) {
+      return()
+    }
+    [Painter] p{this.paint}
+    this.chips = vector<ChipRect>()
+    [mut] rows{0}
+    if(show && names.count() >= 2) {
+      [f64] room{settings_well_width(1)}
+      [f64 mut] x{0.0f64}
+      [mut] row{0}
+      for([i32 mut] i{0}; i < names.count(); ++i) {
+        [String] name{p.fit(names[i], 12.0f64, 500, 150.0f64)}
+        [f64 mut] width{32.0f64 + p.width(12.0f64, 500, name) + 10.0f64}
+        if(i < totals.count() && totals[i] >= 0) {
+          width = width + 6.0f64 + p.width(11.0f64, 400, grouped_number(totals[i]))
+        }
+        if(x > 0.0f64 && x + width > room) {
+          row = row + 1
+          x = 0.0f64
+        }
+        this.chips.push(ChipRect{[x] x, [row] row, [width] width})
+        x = x + width + 6.0f64
+      }
+      rows = row + 1
+    }
+    if(rows != this.plexRows) {
+      this.plexRows = rows
+      [f64] high{settings_height(this.plexExtra())}
+      this.paint.canvas.setDesign(settings_width(), high, high, high, this.scale, this.scale)
+      this.placeField(3)
+      this.placeField(4)
+    }
+  }
+
+  [mut effects(none)]
+  resetPointer() {
+    this.focus = 0u64
+    this.x = -1.0f64
+    this.y = -1.0f64
+    this.pressed = HitKind.none
+  }
+
+  [mut effects(none)]
+  pointerMove([f64] x, [f64] y, [bool] buttonDown) {
+    this.x = x
+    this.y = y
+    if(!buttonDown) {
+      this.pressed = HitKind.none
+    }
+  }
+
+  [mut effects(none)]
+  pointerLeave() {
+    this.x = -1.0f64
+    this.y = -1.0f64
+  }
+
+  [mut effects(heap_alloc)]
+  pointerDown([f64] x, [f64] y) {
+    this.x = x
+    this.y = y
+    this.pressed = HitKind.none
+    [i32] at{this.hitAt(x, y)}
+    if(at < 0) {
+      return()
+    }
+    [Hit] hit{this.hits[at]}
+    if(hit.kind == HitKind.setField) {
+      // A press on the well around a field is a press on the field.
+      ps_ui_widget_focus(this.field(hit.index))
+      return()
+    }
+    this.pressed = hit.kind
+    this.pressedIndex = hit.index
+  }
+
+  // Finishes a pointer press. Returns the matched Hit when released on the same control it started on,
+  // or a Hit with HitKind.none otherwise.
+  [Hit mut effects(heap_alloc)]
+  pointerUp([f64] x, [f64] y) {
+    this.x = x
+    this.y = y
+    [HitKind] pressed{this.pressed}
+    [i32] index{this.pressedIndex}
+    this.pressed = HitKind.none
+    [i32] at{this.hitAt(x, y)}
+    if(at < 0 || pressed == HitKind.none) {
+      return(Hit{})
+    }
+    [Hit] hit{this.hits[at]}
+    if(hit.kind != pressed || hit.index != index) {
+      return(Hit{})
+    }
+    return(hit)
+  }
+
+  // --- Drawing ------------------------------------------------------------------------------------------------
+
+  [mut effects(none)]
+  beginFrame() {
+    this.clearHits()
+    this.paint.canvas.begin()
+    this.paint.rect(0.0f64, 0.0f64, settings_width(), settings_height(this.plexExtra()), window_grey())
+  }
+
+  [mut effects(heap_alloc)]
+  drawTitlebar([bool] drawTrafficLights) {
+    [Painter] p{this.paint}
+    [f64] width{settings_width()}
+    p.canvas.gradient(0.0f64, 0.0f64, width, 16.0f64, 0.0f64, 0x45484fffu64, 0x34363cffu64, true)
+    p.canvas.gradient(0.0f64, 15.0f64, width, 13.0f64, 0.0f64, 0x34363cffu64, 0x2e3036ffu64, true)
+    p.rect(0.0f64, 1.0f64, width, 1.0f64, 0xffffff24u64)
+    p.rect(0.0f64, 28.0f64, width, 1.0f64, 0x141518ffu64)
+    p.textCentered(width / 2.0f64, 18.0f64, 13.0f64, 600, 0x0000008cu64, stringFrom("Sources"))
+    p.textCentered(width / 2.0f64, 19.0f64, 13.0f64, 600, 0xd9dce1ffu64, stringFrom("Sources"))
+    if(drawTrafficLights) {
+      p.canvas.fillCircle(16.0f64, 14.0f64, 6.0f64, 0xff5f57ffu64)
+      p.canvas.fillCircle(36.0f64, 14.0f64, 6.0f64, 0x54575fffu64)
+      p.canvas.fillCircle(56.0f64, 14.0f64, 6.0f64, 0x54575fffu64)
+    }
+  }
+
+  [mut effects(heap_alloc)]
+  drawFooter([u64] lcd) {
+    [Painter] p{this.paint}
+    [f64] width{settings_width()}
+    [f64] height{settings_height(this.plexExtra())}
+    [f64] foot{height - 50.0f64}
+    p.rect(0.0f64, foot, width, 1.0f64, 0x17181cffu64)
+    p.rect(0.0f64, foot + 1.0f64, width, 1.0f64, 0xffffff0fu64)
+    p.text(14.0f64, foot + 30.0f64, 11.5f64, 400, text_dim(),
+           stringFrom("Addresses and tokens stay on this Mac, in Lur’s preferences."))
+    this.drawButton(width - 12.0f64 - 84.0f64, foot + 13.0f64, 84.0f64, 26.0f64, stringFrom("DONE"), HitKind.setDone,
+                    0, true, true, lcd)
+    p.bevel(0.0f64, 0.0f64, width, height, 0x4a4d57ffu64, 0x101114ffu64)
+    p.canvas.end()
+  }
+
+  // The plate of a card: its frame and the band of its head.
+  [mut effects(heap_alloc)]
+  drawPlate([f64] top, [f64] height) {
+    [Painter] p{this.paint}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    p.canvas.shadow(x, top + 1.0f64, width, height, 3.0f64, 12.0f64, 3.0f64, 0x00000066u64)
+    p.canvas.gradient(x, top, width, height, 3.0f64, 0x34373effu64, 0x2c2e35ffu64, true)
+    p.canvas.gradient(x, top, width, 32.0f64, 3.0f64, 0x41444cffu64, 0x363940ffu64, true)
+    p.rect(x + 1.0f64, top + 32.0f64, width - 2.0f64, 1.0f64, 0x1a1b1fffu64)
+    p.rect(x + 1.0f64, top + 33.0f64, width - 2.0f64, 1.0f64, 0xffffff0du64)
+    p.rect(x + 3.0f64, top + 1.0f64, width - 6.0f64, 1.0f64, 0xffffff26u64)
+    p.canvas.strokeRect(x + 0.5f64, top + 0.5f64, width - 1.0f64, height - 1.0f64, 3.0f64, 1.0f64, 0x15161affu64)
+  }
+
+  // The frame and the head of the card of source `s`: its name, how it is doing, and its switch. `ready` is whether
+  // it has the details it needs.
+  [mut effects(heap_alloc)]
+  drawCard([i32] s, [f64] top, [f64] height, [String] name, [bool] ready, [bool] on, [SourceStatus] status,
+           [bool] signingIn, [u64] lcd, [f64] now) {
+    [Painter] p{this.paint}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    [f64] glide{ease_out(this.switchGlide[s])}
+    this.drawPlate(top, height)
+    // The source's own colour down the left edge, faint while it is off.
+    [u64 mut] tint{0x9aa0acffu64}
+    if(s == 1) {
+      tint = 0xe5a00dffu64
+    }
+    if(s == 2) {
+      tint = 0xa66bd8ffu64
+    }
+    p.round(x + 1.0f64, top + 1.0f64, 3.0f64, height - 2.0f64, 1.5f64, with_alpha(tint, 0.22f64 + 0.78f64 * glide))
+    [u64] glyph{mix_color(text_dim(), text_bright(), glide)}
+    if(s == 0) {
+      // A folder.
+      p.round(x + 15.0f64, top + 10.0f64, 7.0f64, 4.0f64, 1.0f64, glyph)
+      p.round(x + 15.0f64, top + 12.0f64, 15.0f64, 10.0f64, 1.5f64, glyph)
+    } else {
+      // A server: two units, each with its light.
+      p.canvas.strokeRect(x + 16.0f64, top + 9.5f64, 13.0f64, 5.5f64, 1.0f64, 1.3f64, glyph)
+      p.canvas.strokeRect(x + 16.0f64, top + 17.0f64, 13.0f64, 5.5f64, 1.0f64, 1.3f64, glyph)
+      p.canvas.fillCircle(x + 19.0f64, top + 12.25f64, 1.0f64, with_alpha(tint, 0.3f64 + 0.7f64 * glide))
+      p.canvas.fillCircle(x + 19.0f64, top + 19.75f64, 1.0f64, with_alpha(tint, 0.3f64 + 0.7f64 * glide))
+    }
+    p.text(x + 40.0f64, top + 21.0f64, 13.5f64, 600, text_bright(), name)
+    // The switch: its knob slides, and its bed fills with the readout colour.
+    [f64] sx{x + width - 12.0f64 - 30.0f64}
+    [f64] sy{top + 8.0f64}
+    [bool] overSwitch{this.hovered(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64)}
+    p.round(sx, sy, 30.0f64, 16.0f64, 8.0f64, 0x0a0c0fffu64)
+    p.round(sx + 1.0f64, sy + 1.0f64, 28.0f64, 14.0f64, 7.0f64, mix_color(0x202228ffu64, lcd, glide * 0.92f64))
+    p.round(sx + 2.0f64, sy + 1.0f64, 26.0f64, 5.0f64, 3.0f64, 0x00000038u64)
+    [f64] kx{sx + 8.0f64 + 14.0f64 * glide}
+    p.canvas.fillCircle(kx, sy + 9.0f64, 6.5f64, 0x00000073u64)
+    [u64 mut] knob{0xd0d3daffu64}
+    if(overSwitch) {
+      knob = 0xffffffffu64
+    }
+    p.canvas.fillCircle(kx, sy + 8.0f64, 6.0f64, knob)
+    p.canvas.fillCircle(kx, sy + 6.5f64, 3.5f64, 0xffffff59u64)
+    this.addHit(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64, HitKind.setSwitch, s)
+    // How it is doing, in a word.
+    [mut] word{stringFrom("Off")}
+    [u64 mut] ink{text_dim()}
+    [u64 mut] dotFill{0x00000000u64}
+    [u64 mut] dotRing{text_dim()}
+    if(on) {
+      if(!ready) {
+        word = stringFrom("Not set up")
+      } else {
+        if(status == SourceStatus.connecting) {
+          word = stringFrom("Connecting…")
+          if(s == 0) {
+            word = stringFrom("Reading…")
+          }
+          dotFill = with_alpha(text_normal(), 0.6f64 + 0.4f64 * sine(now / 160.0f64))
+          dotRing = dotFill
+        }
+        if(status == SourceStatus.connected) {
+          word = stringFrom("Connected")
+          if(s == 0) {
+            word = stringFrom("Ready")
+          }
+          ink = text_normal()
+          dotFill = lcd
+          dotRing = lcd
+        }
+        if(status == SourceStatus.offline) {
+          word = stringFrom("Can’t connect")
+          if(s == 0) {
+            word = stringFrom("Can’t open")
+          }
+          ink = warm_red()
+          dotFill = warm_red()
+          dotRing = warm_red()
+        }
+      }
+    }
+    if(s == 1 && signingIn) {
+      word = stringFrom("Signing in…")
+      ink = text_dim()
+      dotFill = with_alpha(text_normal(), 0.6f64 + 0.4f64 * sine(now / 160.0f64))
+      dotRing = dotFill
+    }
+    [f64] right{sx - 14.0f64}
+    p.textRight(right, top + 20.5f64, 11.5f64, 400, ink, word)
+    p.dot(right - p.width(11.5f64, 400, word) - 9.0f64, top + 16.5f64, dotFill, dotRing)
+  }
+
+  // The sunken well of slot `f` with its label; the text field sits on it. It lights up while its field has the
+  // keyboard.
+  [mut effects(heap_alloc)]
+  drawWell([i32] f, [String] label, [u64] lcd) {
+    [Painter] p{this.paint}
+    [f64] x{settings_well_x()}
+    [f64] y{settings_well_y(f, this.plexExtra())}
+    [f64] width{settings_well_width(f)}
+    [bool] focused{this.focus != 0u64 && this.focus == this.field(f)}
+    p.label(26.0f64, y + 17.0f64, text_dim(), label)
+    if(focused) {
+      p.canvas.shadow(x, y, width, 26.0f64, 2.0f64, 10.0f64, 0.0f64, with_alpha(lcd, 0.5f64))
+    }
+    p.well(x, y, width, 26.0f64, well_black())
+    p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, 2.0f64, 0x00000059u64)
+    if(focused) {
+      p.frame(x, y, width, 26.0f64, lcd)
+    } else {
+      if(this.hovered(x, y, width, 26.0f64)) {
+        p.frame(x, y, width, 26.0f64, 0x4a4d57ffu64)
+      }
+    }
+    this.addHit(x, y, width, 26.0f64, HitKind.setField, f)
+  }
+
+  // SHOW or HIDE at the end of the well of a secret.
+  [mut effects(heap_alloc)]
+  drawReveal([i32] s, [i32] f, [bool] shown) {
+    [Painter] p{this.paint}
+    [f64] x{settings_well_x() + settings_well_width(f) - 45.0f64}
+    [f64] y{settings_well_y(f, this.plexExtra())}
+    [mut] word{stringFrom("SHOW")}
+    if(shown) {
+      word = stringFrom("HIDE")
+    }
+    [u64 mut] ink{text_dim()}
+    if(this.hovered(x, y, 44.0f64, 26.0f64)) {
+      ink = text_bright()
+    }
+    p.rect(x, y + 6.0f64, 1.0f64, 14.0f64, 0x2a2d33ffu64)
+    p.label(x + (44.0f64 - p.labelWidth(word)) / 2.0f64, y + 17.0f64, ink, word)
+    this.addHit(x, y + 1.0f64, 44.0f64, 24.0f64, HitKind.setReveal, s)
+  }
+
+  // A button with a label in capitals. `lit` writes the label in the readout colour (what to press next); one that
+  // is not `enabled` lies flat and takes no press.
+  [mut effects(heap_alloc)]
+  drawButton([f64] x, [f64] y, [f64] width, [f64] height, [String] label, [HitKind] kind, [i32] index,
+             [bool] enabled, [bool] lit, [u64] lcd) {
+    [Painter] p{this.paint}
+    [bool] over{this.hovered(x, y, width, height)}
+    [bool] down{enabled && over && this.pressed == kind && this.pressedIndex == index}
+    [u64 mut] ink{text_normal()}
+    if(lit) {
+      ink = text_bright()
+    }
+    if(enabled) {
+      if(lit && !down) {
+        p.canvas.shadow(x, y, width, height, 0.0f64, 9.0f64, 0.0f64, with_alpha(lcd, 0.28f64))
+      }
+      p.button(x, y, width, height, down)
+      if(lit) {
+        // The button to press next: its face takes the readout colour, with a lamp along its foot.
+        p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, with_alpha(lcd, 0.2f64))
+        p.rect(x + 3.0f64, y + height - 4.0f64, width - 6.0f64, 2.0f64, with_alpha(lcd, 0.95f64))
+      }
+      if(over && !down) {
+        p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, height - 2.0f64, 0xffffff12u64)
+        ink = text_bright()
+      }
+      this.addHit(x, y, width, height, kind, index)
+    } else {
+      p.rect(x, y, width, height, 0x2f3138ffu64)
+      p.frame(x, y, width, height, 0x202227ffu64)
+      ink = with_alpha(text_dim(), 0.6f64)
+    }
+    [f64 mut] nudge{0.0f64}
+    if(down) {
+      nudge = 1.0f64
+    }
+    p.label(x + (width - p.labelWidth(label)) / 2.0f64, y + height / 2.0f64 + 3.5f64 + nudge, ink, label)
+  }
+
+  // A sign before a line of news: 1 a turning spinner (working), 2 a tick (done), 3 a warning.
+  [mut effects(heap_alloc)]
+  drawMark([i32] mark, [f64] cx, [f64] cy, [u64] lcd, [f64] now) {
+    [Painter] p{this.paint}
+    if(mark == 1) {
+      [f64] turn{now / 720.0f64}
+      [i32] lead{convert<i32>((turn - round_down(turn)) * 8.0f64)}
+      for([i32 mut] i{0}; i < 8; ++i) {
+        [f64] angle{convert<f64>(i) * 0.785398f64}
+        [i32] age{remainder(lead - i + 8, 8)}
+        p.canvas.fillCircle(cx + sine(angle + 1.570796f64) * 5.0f64, cy + sine(angle) * 5.0f64, 1.3f64,
+                            with_alpha(text_bright(), 1.0f64 - convert<f64>(age) / 9.0f64))
+      }
+    }
+    if(mark == 2) {
+      p.canvas.line(cx - 4.5f64, cy + 0.5f64, cx - 1.5f64, cy + 3.5f64, 1.8f64, lcd)
+      p.canvas.line(cx - 1.5f64, cy + 3.5f64, cx + 4.5f64, cy - 3.5f64, 1.8f64, lcd)
+    }
+    if(mark == 3) {
+      p.canvas.fillCircle(cx, cy, 6.0f64, warm_red())
+      p.rect(cx - 0.75f64, cy - 3.5f64, 1.5f64, 4.5f64, 0x1b1d22ffu64)
+      p.rect(cx - 0.75f64, cy + 2.0f64, 1.5f64, 1.5f64, 0x1b1d22ffu64)
+    }
+  }
+
+  // The card of the music folder: the folder, a button to choose another, and what was found in it.
+  [mut effects(heap_alloc)]
+  drawLocalCard([String] savedFolder, [bool] on, [SourceStatus] status, [String copy] problem, [i32] scannedCount,
+                [String copy] summary, [u64] lcd, [f64] now) {
+    [Painter] p{this.paint}
+    [f64] top{settings_card_top(0, 0.0f64)}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    this.drawCard(0, top, 100.0f64, stringFrom("Local files"), true, on, status, false, lcd, now)
+    this.drawWell(0, stringFrom("FOLDER"), lcd)
+    this.drawButton(x + width - 14.0f64 - 78.0f64, top + 42.0f64, 78.0f64, 26.0f64, stringFrom("CHOOSE…"),
+                    HitKind.setChoose, 0, true, false, lcd)
+    [String] typed{this.draftFolder.view().trim().toOwned()}
+    [mut] folder{typed}
+    if(folder.count() == 0) {
+      folder = music_folder()
+    }
+    [mut] line{stringFrom("Off. Lur isn’t reading this folder.")}
+    [u64 mut] ink{text_normal()}
+    [i32 mut] mark{0}
+    if(!typed.view().equals(savedFolder.view())) {
+      line = stringFrom("Press Return to use this folder.")
+      ink = text_bright()
+    } else {
+      if(on && status == SourceStatus.connecting) {
+        mark = 1
+        line = stringFrom("Reading ") + folder_name(folder.view()) + stringFrom("… ") +
+               counted(scannedCount, stringFrom("track"), stringFrom("tracks")) + stringFrom(" so far")
+      }
+      if(on && status == SourceStatus.connected) {
+        mark = 2
+        line = summary
+        ink = text_bright()
+      }
+      if(on && status == SourceStatus.offline) {
+        mark = 3
+        line = problem
+        ink = warm_red()
+      }
+    }
+    [f64 mut] textX{x + 14.0f64}
+    if(mark != 0) {
+      this.drawMark(mark, textX + 6.0f64, top + 82.5f64, lcd, now)
+      textX = textX + 20.0f64
+    }
+    p.text(textX, top + 87.0f64, 12.5f64, 400, ink, p.fit(line, 12.5f64, 400, x + width - 14.0f64 - textX))
+  }
+
+  // The music libraries of the Plex server, under the card's fields: a chip each, ticked when it is used. A press
+  // takes a library in or leaves it out.
+  [mut effects(heap_alloc)]
+  drawShelves([f64] top, [vector<String>] names, [vector<i32>] totals, [vector<i32>] onFlags, [u64] lcd) {
+    [Painter] p{this.paint}
+    [f64] left{settings_well_x()}
+    [f64] first{top + 106.0f64}
+    p.label(26.0f64, first + 15.0f64, text_dim(), stringFrom("LIBRARIES"))
+    for([i32 mut] i{0}; i < this.chips.count() && i < names.count(); ++i) {
+      [f64] x{left + this.chips[i].x}
+      [f64] y{first + convert<f64>(this.chips[i].row) * 28.0f64}
+      [f64] width{this.chips[i].width}
+      [bool] on{onFlags[i] == 1}
+      [bool] over{this.hovered(x, y, width, 22.0f64)}
+      [bool] down{over && this.pressed == HitKind.setShelf && this.pressedIndex == i}
+      p.button(x, y, width, 22.0f64, down)
+      if(over && !down) {
+        p.rect(x + 1.0f64, y + 1.0f64, width - 2.0f64, 20.0f64, 0xffffff12u64)
+      }
+      [f64 mut] nudge{0.0f64}
+      if(down) {
+        nudge = 1.0f64
+      }
+      // The box, lit and ticked for a library in use.
+      [f64] boxX{x + 8.0f64}
+      [f64] boxY{y + 5.0f64 + nudge}
+      p.well(boxX, boxY, 12.0f64, 12.0f64, well_black())
+      [u64 mut] nameInk{text_dim()}
+      if(on) {
+        nameInk = text_bright()
+        p.rect(boxX + 1.0f64, boxY + 1.0f64, 10.0f64, 10.0f64, with_alpha(lcd, 0.22f64))
+        p.canvas.line(boxX + 2.5f64, boxY + 6.5f64, boxX + 5.0f64, boxY + 9.0f64, 1.6f64, lcd)
+        p.canvas.line(boxX + 5.0f64, boxY + 9.0f64, boxX + 9.5f64, boxY + 3.0f64, 1.6f64, lcd)
+      }
+      [String] name{p.fit(names[i], 12.0f64, 500, 150.0f64)}
+      p.text(x + 26.0f64, y + 15.5f64 + nudge, 12.0f64, 500, nameInk, name)
+      if(totals[i] >= 0) {
+        p.text(x + 32.0f64 + p.width(12.0f64, 500, name), y + 15.5f64 + nudge, 11.0f64, 400, text_dim(),
+               grouped_number(totals[i]))
+      }
+      this.addHit(x, y, width, 22.0f64, HitKind.setShelf, i)
+    }
+  }
+
+  // The servers of the account that signed in to Plex, where the card has its fields: the user chooses the one to
+  // play from. Three show at a time; the wheel brings the rest. Returns the clamped scroll offset.
+  [f64 mut effects(heap_alloc)]
+  drawServerList([f64] top, [vector<PlexServerCandidate>] servers, [f64] listScroll, [String copy] problem, [u64] lcd,
+                 [f64] now) {
+    [Painter] p{this.paint}
+    [f64] x{26.0f64}
+    [f64] width{settings_width() - 52.0f64}
+    [f64] listY{top + 40.0f64}
+    [i32] count{servers.count()}
+    [f64] scroll{limit(listScroll, 0.0f64, most(0.0f64, convert<f64>(count - 3) * 22.0f64))}
+    [i32] first{convert<i32>(scroll / 22.0f64 + 0.5f64)}
+    p.well(x, listY, width, 66.0f64, well_black())
+    p.rect(x + 1.0f64, listY + 1.0f64, width - 2.0f64, 2.0f64, 0x00000059u64)
+    [f64 mut] right{x + width - 12.0f64}
+    if(count > 3) {
+      // Where the three are among them all.
+      [f64] thumb{64.0f64 * 3.0f64 / convert<f64>(count)}
+      [f64] travel{(64.0f64 - thumb) * convert<f64>(first) / convert<f64>(count - 3)}
+      p.round(x + width - 6.0f64, listY + 1.0f64 + travel, 3.0f64, thumb, 1.5f64, 0x4a4d57ffu64)
+      right = right - 6.0f64
+    }
+    for([i32 mut] v{0}; v < 3 && first + v < count; ++v) {
+      [i32] index{first + v}
+      [f64] ry{listY + convert<f64>(v) * 22.0f64}
+      [bool] over{this.hovered(x + 1.0f64, ry, width - 2.0f64, 22.0f64)}
+      [bool] down{over && this.pressed == HitKind.setServer && this.pressedIndex == index}
+      [u64 mut] ink{text_normal()}
+      if(over) {
+        p.rect(x + 1.0f64, ry + 1.0f64, width - 2.0f64, 21.0f64, 0xffffff14u64)
+        ink = text_bright()
+      }
+      if(down) {
+        p.rect(x + 1.0f64, ry + 1.0f64, width - 2.0f64, 21.0f64, with_alpha(lcd, 0.22f64))
+      }
+      if(v > 0) {
+        p.rect(x + 8.0f64, ry, width - 16.0f64, 1.0f64, 0xffffff0au64)
+      }
+      p.canvas.strokeRect(x + 10.0f64, ry + 6.0f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, ink)
+      p.canvas.strokeRect(x + 10.0f64, ry + 12.5f64, 11.0f64, 4.5f64, 1.0f64, 1.2f64, ink)
+      [String] note{servers[index].note}
+      [String] name{servers[index].name}
+      [f64] noteWidth{p.width(11.5f64, 400, note)}
+      p.textRight(right, ry + 15.5f64, 11.5f64, 400, text_dim(), note)
+      p.text(x + 30.0f64, ry + 15.5f64, 12.5f64, 500, ink, p.fit(name, 12.5f64, 500, right - noteWidth - 16.0f64 - x - 30.0f64))
+      this.addHit(x + 1.0f64, ry, width - 2.0f64, 22.0f64, HitKind.setServer, index)
+    }
+    // What to do, and the way out.
+    [f64] rowY{top + 108.0f64}
+    [f64] actX{settings_width() - 26.0f64 - 100.0f64}
+    this.drawButton(actX, rowY + 5.0f64, 100.0f64, 26.0f64, stringFrom("CANCEL"), HitKind.setSignCancel, 1, true, false,
+                    lcd)
+    [mut] line{stringFrom("Choose the server to play from.")}
+    [u64 mut] lineInk{text_bright()}
+    [f64 mut] textX{26.0f64}
+    if(problem.count() > 0) {
+      this.drawMark(3, textX + 6.0f64, rowY + 10.0f64, lcd, now)
+      textX = textX + 20.0f64
+      line = problem
+      lineInk = warm_red()
+    }
+    p.text(textX, rowY + 14.5f64, 12.5f64, 400, lineInk, p.fit(line, 12.5f64, 400, actX - 12.0f64 - textX))
+    [mut] found{counted(count, stringFrom("server"), stringFrom("servers"))}
+    found.append(" on your Plex account")
+    p.text(textX, rowY + 30.0f64, 11.5f64, 400, text_dim(), found)
+    return(scroll)
+  }
+
+  // The card body of a server source (1 Plex, 2 Jellyfin) once the card header and optional server list
+  // have been handled: wells, status message, help link, and action buttons.
+  [mut effects(heap_alloc)]
+  drawServerCardBody([i32] s, [f64] top, [f64] grown, [String] savedUrl, [String] savedSecret, [bool] on,
+                     [SourceStatus] status, [bool] loading, [String copy] serverName, [String copy] problem,
+                     [String copy] hint, [String copy] summary, [String copy] reading, [i32] shelfCount,
+                     [PlexSignPhase] sign, [String copy] authProblem, [String copy] authHint,
+                     [String] chosenServer, [u64] lcd, [f64] now) {
+    [Painter] p{this.paint}
+    [f64] x{12.0f64}
+    [f64] width{settings_width() - 24.0f64}
+    [mut] secretLabel{stringFrom("API KEY")}
+    [mut] secretWord{stringFrom("an API key")}
+    [i32 mut] first{3}
+    [bool mut] shown{this.jellyfinReveal}
+    if(s == 1) {
+      secretLabel = stringFrom("TOKEN")
+      secretWord = stringFrom("your token")
+      first = 1
+      shown = this.plexReveal
+    }
+    [String] address{this.typedAddress(s)}
+    [String] secret{this.typedSecret(s)}
+    [String] place{host_port_of(address.view())}
+    [bool] filled{address.count() > 0 && secret.count() > 0}
+    [bool] saved{savedUrl.count() > 0 && savedSecret.count() > 0}
+    [bool] edited{!address.view().equals(savedUrl.view()) || !secret.view().equals(savedSecret.view())}
+    this.drawWell(first, stringFrom("SERVER"), lcd)
+    this.drawWell(first + 1, secretLabel, lcd)
+    this.drawReveal(s, first + 1, shown)
+    // What the card has to say, and what its button does next.
+    [mut] line{String{}}
+    [u64 mut] lineInk{text_normal()}
+    [mut] note{String{}}
+    [bool mut] help{false}
+    [i32 mut] mark{0}
+    [mut] action{stringFrom("CONNECT")}
+    [bool mut] canAct{filled}
+    [bool mut] lit{filled}
+    if(!filled) {
+      help = true
+      line = stringFrom("Add the server’s address and ") + secretWord + stringFrom(".")
+      if(address.count() > 0) {
+        line = stringFrom("Now add ") + secretWord + stringFrom(".")
+      }
+      if(secret.count() > 0) {
+        line = stringFrom("Now add the server’s address.")
+      }
+    }
+    if(filled && edited) {
+      help = true
+      line = stringFrom("Ready to connect to ") + place + stringFrom(".")
+      lineInk = text_bright()
+    }
+    if(filled && !edited && !on) {
+      line = stringFrom("Off. Your details are kept.")
+      note = place
+    }
+    if(filled && !edited && on) {
+      if(status == SourceStatus.connecting) {
+        mark = 1
+        line = stringFrom("Contacting ") + place + stringFrom("…")
+        action = stringFrom("CONNECTING")
+        canAct = false
+        lit = false
+      }
+      if(status == SourceStatus.connected) {
+        mark = 2
+        line = serverName
+        lineInk = text_bright()
+        note = summary
+        action = stringFrom("REFRESH")
+        lit = false
+        if(loading) {
+          // Its library is still coming in.
+          mark = 1
+          note = reading
+        }
+        if(s == 1 && !loading && shelfCount == 0) {
+          note = stringFrom("This server has no music library.")
+        }
+      }
+      if(status == SourceStatus.offline) {
+        mark = 3
+        line = problem
+        lineInk = warm_red()
+        note = hint
+        help = note.count() == 0
+        action = stringFrom("RETRY")
+      }
+    }
+    // Plex can also be signed in to, which finds the server and its token: the button for it stands where Connect
+    // has nothing to connect with, and while it goes on the card tells how far it is.
+    [HitKind mut] actKind{HitKind.setConnect}
+    [f64 mut] actWidth{100.0f64}
+    [bool mut] forget{saved}
+    [mut] helpText{stringFrom("How do I find my token? ↗")}
+    [HitKind mut] helpKind{HitKind.setHelp}
+    [bool mut] link{true}
+    if(s == 1 && sign == PlexSignPhase.idle) {
+      if(!filled) {
+        action = stringFrom("SIGN IN WITH PLEX")
+        actKind = HitKind.setSignIn
+        actWidth = 150.0f64
+        canAct = true
+        lit = true
+        if(address.count() == 0 && secret.count() == 0) {
+          line = stringFrom("Sign in, or add a server by hand.")
+        }
+        if(authProblem.count() > 0) {
+          mark = 3
+          line = authProblem
+          lineInk = warm_red()
+          note = authHint
+          help = note.count() == 0
+        }
+      } else {
+        if(help && !edited && on && status == SourceStatus.offline) {
+          // The token was refused: signing in gets a new one.
+          helpText = stringFrom("Sign in with Plex instead ↗")
+          helpKind = HitKind.setSignIn
+        }
+      }
+    }
+    if(sign != PlexSignPhase.idle) {
+      mark = 1
+      lineInk = text_bright()
+      note = String{}
+      help = false
+      action = stringFrom("CANCEL")
+      actKind = HitKind.setSignCancel
+      canAct = true
+      lit = false
+      forget = false
+      if(sign == PlexSignPhase.requestingPin) {
+        line = stringFrom("Asking Plex for a sign-in page…")
+      }
+      if(sign == PlexSignPhase.waitingBrowser) {
+        line = stringFrom("Finish signing in in your browser.")
+        help = true
+        helpText = stringFrom("Open the sign-in page again ↗")
+        helpKind = HitKind.setSignPage
+      }
+      if(sign == PlexSignPhase.fetchingServers) {
+        line = stringFrom("Signed in. Finding your servers…")
+      }
+      if(sign == PlexSignPhase.probingServer) {
+        line = stringFrom("Reaching ") + chosenServer + stringFrom("…")
+      }
+    }
+    if(s == 2) {
+      helpText = stringFrom("Make one in your server’s Dashboard, under API Keys.")
+      link = false
+      if(address.count() > 0) {
+        helpText = stringFrom("Make one in your Dashboard, under API Keys ↗")
+        link = true
+      }
+    }
+    [f64] rowY{top + 108.0f64 + grown}
+    [f64] actX{x + width - 14.0f64 - actWidth}
+    this.drawButton(actX, rowY + 5.0f64, actWidth, 26.0f64, action, actKind, s, canAct, lit, lcd)
+    [f64 mut] limitX{actX - 12.0f64}
+    if(forget) {
+      this.drawButton(actX - 78.0f64, rowY + 5.0f64, 70.0f64, 26.0f64, stringFrom("FORGET"), HitKind.setForget, s, true,
+                      false, lcd)
+      limitX = actX - 90.0f64
+    }
+    [f64 mut] textX{x + 14.0f64}
+    if(mark != 0) {
+      this.drawMark(mark, textX + 6.0f64, rowY + 10.0f64, lcd, now)
+      textX = textX + 20.0f64
+    }
+    p.text(textX, rowY + 14.5f64, 12.5f64, 400, lineInk, p.fit(line, 12.5f64, 400, limitX - textX))
+    if(help) {
+      // Where the secret comes from (Plex's own page on it, or the server's dashboard, where a key is made), or
+      // what else to do.
+      [f64] helpWidth{p.width(11.5f64, 400, helpText)}
+      [u64 mut] helpInk{text_dim()}
+      if(link) {
+        // A link: underlined, and brighter under the pointer.
+        helpInk = mix_color(lcd, text_bright(), 0.25f64)
+        [f64 mut] under{0.4f64}
+        if(this.hovered(textX, rowY + 19.0f64, helpWidth, 16.0f64)) {
+          helpInk = text_bright()
+          under = 0.9f64
+        }
+        p.rect(textX, rowY + 32.5f64, helpWidth, 1.0f64, with_alpha(helpInk, under))
+        this.addHit(textX, rowY + 19.0f64, helpWidth, 16.0f64, helpKind, s)
+      }
+      p.text(textX, rowY + 30.0f64, 11.5f64, 400, helpInk, helpText)
+    } else {
+      if(note.count() > 0) {
+        p.text(textX, rowY + 30.0f64, 11.5f64, 400, text_dim(), p.fit(note, 11.5f64, 400, limitX - textX))
+      }
+    }
+  }
+}
+
+// --- Settings window layout geometry -----------------------------------------------------------------------
+
+[f64 effects(none)]
+settings_width() {
+  return(520.0f64)
+}
+
+// `extra` is what the Plex card's rows of libraries add to it: everything under them moves down by it.
+[f64 effects(none)]
+settings_height([f64] extra) {
+  return(522.0f64 + extra)
+}
+
+[f64 effects(none)]
+settings_card_top([i32] s, [f64] extra) {
+  if(s == 1) {
+    return(150.0f64)
+  }
+  if(s == 2) {
+    return(310.0f64 + extra)
+  }
+  return(40.0f64)
+}
+
+[f64 effects(none)]
+settings_well_x() {
+  return(104.0f64)
+}
+
+[f64 effects(none)]
+settings_well_y([i32] f, [f64] extra) {
+  if(f == 0) {
+    return(82.0f64)
+  }
+  if(f == 1) {
+    return(192.0f64)
+  }
+  if(f == 2) {
+    return(224.0f64)
+  }
+  if(f == 3) {
+    return(352.0f64 + extra)
+  }
+  return(384.0f64 + extra)
+}
+
+[f64 effects(none)]
+settings_well_width([i32] f) {
+  if(f == 0) {
+    return(304.0f64)
+  }
+  return(390.0f64)
+}
+
+[f64 effects(none)]
+ease_out([f64] t) {
+  [f64] c{limit(t, 0.0f64, 1.0f64)}
+  return(1.0f64 - (1.0f64 - c) * (1.0f64 - c) * (1.0f64 - c))
+}
