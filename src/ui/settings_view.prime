@@ -53,6 +53,7 @@ SettingsState() {
   [String mut] draftJellyfinKey{String{}}
   // Where each source's switch is on its way from off (0) to on (1).
   [vector<f64> mut] switchGlide{vector<f64>()}
+  [f64 mut] playOnDoubleClickGlide{1.0f64}
   // Plex library chips laid out in rows; `plexRows` is 0 when the card shows none.
   [vector<ChipRect> mut] chips{vector<ChipRect>()}
   [i32 mut] plexRows{0}
@@ -403,19 +404,7 @@ SettingsState() {
     // The switch: its knob slides, and its bed fills with the readout colour.
     [f64] sx{x + width - 12.0f64 - 30.0f64}
     [f64] sy{top + 8.0f64}
-    [bool] overSwitch{this.hovered(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64)}
-    p.round(sx, sy, 30.0f64, 16.0f64, 8.0f64, 0x0a0c0fffu64)
-    p.round(sx + 1.0f64, sy + 1.0f64, 28.0f64, 14.0f64, 7.0f64, mix_color(0x202228ffu64, lcd, glide * 0.92f64))
-    p.round(sx + 2.0f64, sy + 1.0f64, 26.0f64, 5.0f64, 3.0f64, 0x00000038u64)
-    [f64] kx{sx + 8.0f64 + 14.0f64 * glide}
-    p.canvas.fillCircle(kx, sy + 9.0f64, 6.5f64, 0x00000073u64)
-    [u64 mut] knob{0xd0d3daffu64}
-    if(overSwitch) {
-      knob = 0xffffffffu64
-    }
-    p.canvas.fillCircle(kx, sy + 8.0f64, 6.0f64, knob)
-    p.canvas.fillCircle(kx, sy + 6.5f64, 3.5f64, 0xffffff59u64)
-    this.addHit(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64, HitKind.setSwitch, s)
+    this.drawSwitch(sx, sy, glide, lcd, HitKind.setSwitch, s)
     // How it is doing, in a word.
     [mut] word{stringFrom("Off")}
     [u64 mut] ink{text_dim()}
@@ -462,6 +451,25 @@ SettingsState() {
     [f64] right{sx - 14.0f64}
     p.textRight(right, top + 20.5f64, 11.5f64, 400, ink, word)
     p.dot(right - p.width(11.5f64, 400, word) - 9.0f64, top + 16.5f64, dotFill, dotRing)
+  }
+
+  // A sliding toggle switch matching the player skin.
+  [mut effects(heap_alloc)]
+  drawSwitch([f64] sx, [f64] sy, [f64] glide, [u64] lcd, [HitKind] kind, [i32] index) {
+    [Painter] p{this.paint}
+    [bool] overSwitch{this.hovered(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64)}
+    p.round(sx, sy, 30.0f64, 16.0f64, 8.0f64, 0x0a0c0fffu64)
+    p.round(sx + 1.0f64, sy + 1.0f64, 28.0f64, 14.0f64, 7.0f64, mix_color(0x202228ffu64, lcd, glide * 0.92f64))
+    p.round(sx + 2.0f64, sy + 1.0f64, 26.0f64, 5.0f64, 3.0f64, 0x00000038u64)
+    [f64] kx{sx + 8.0f64 + 14.0f64 * glide}
+    p.canvas.fillCircle(kx, sy + 9.0f64, 6.5f64, 0x00000073u64)
+    [u64 mut] knob{0xd0d3daffu64}
+    if(overSwitch) {
+      knob = 0xffffffffu64
+    }
+    p.canvas.fillCircle(kx, sy + 8.0f64, 6.0f64, knob)
+    p.canvas.fillCircle(kx, sy + 6.5f64, 3.5f64, 0xffffff59u64)
+    this.addHit(sx - 4.0f64, sy - 4.0f64, 38.0f64, 24.0f64, kind, index)
   }
 
   // The sunken well of slot `f` with its label; the text field sits on it. It lights up while its field has the
@@ -933,54 +941,35 @@ SettingsState() {
 // --- Settings window layout geometry -----------------------------------------------------------------------
 
 [f64 effects(none)]
-settings_width() {
-  return(520.0f64)
-}
+settings_width() { return(520.0f64) }
 
 // `extra` is what the Plex card's rows of libraries add to it: everything under them moves down by it.
 [f64 effects(none)]
-settings_height([f64] extra) {
-  return(522.0f64 + extra)
-}
+settings_height([f64] extra) { return(608.0f64 + extra) }
 
 [f64 effects(none)]
 settings_card_top([i32] s, [f64] extra) {
-  if(s == 1) {
-    return(150.0f64)
-  }
-  if(s == 2) {
-    return(310.0f64 + extra)
-  }
+  if(s == 1) { return(150.0f64) }
+  if(s == 2) { return(310.0f64 + extra) }
+  if(s == 3) { return(470.0f64 + extra) }
   return(40.0f64)
 }
 
 [f64 effects(none)]
-settings_well_x() {
-  return(104.0f64)
-}
+settings_well_x() { return(104.0f64) }
 
 [f64 effects(none)]
 settings_well_y([i32] f, [f64] extra) {
-  if(f == 0) {
-    return(82.0f64)
-  }
-  if(f == 1) {
-    return(192.0f64)
-  }
-  if(f == 2) {
-    return(224.0f64)
-  }
-  if(f == 3) {
-    return(352.0f64 + extra)
-  }
+  if(f == 0) { return(82.0f64) }
+  if(f == 1) { return(192.0f64) }
+  if(f == 2) { return(224.0f64) }
+  if(f == 3) { return(352.0f64 + extra) }
   return(384.0f64 + extra)
 }
 
 [f64 effects(none)]
 settings_well_width([i32] f) {
-  if(f == 0) {
-    return(304.0f64)
-  }
+  if(f == 0) { return(304.0f64) }
   return(390.0f64)
 }
 

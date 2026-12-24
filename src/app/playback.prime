@@ -256,6 +256,23 @@ app_playback_tick([Lur mut] app) {
       }
     }
   }
+  [f64 mut] prefTarget{0.0f64}
+  if(app.playOnDoubleClick) {
+    prefTarget = 1.0f64
+  }
+  [f64] prefAt{app.settings.playOnDoubleClickGlide}
+  if(!app.settings.isOpen()) {
+    app.settings.playOnDoubleClickGlide = prefTarget
+  } else {
+    if(prefAt < prefTarget) {
+      app.settings.playOnDoubleClickGlide = least(prefTarget, prefAt + step / 0.14f64)
+      busy = true
+    }
+    if(prefAt > prefTarget) {
+      app.settings.playOnDoubleClickGlide = most(prefTarget, prefAt - step / 0.14f64)
+      busy = true
+    }
+  }
   // A sign-in to Plex shows that it is going on, and while the user is in the browser plex.tv is asked now and
   // then whether they are through.
   if(app.plexAuth.isBusy()) {

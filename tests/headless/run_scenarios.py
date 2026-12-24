@@ -270,7 +270,19 @@ def scenario_settings_and_plex_servers(snap_dir, data_dir):
     sources_texts = parse_svg_texts(snap_dir / "12-sources.svg")
     assert_contains_all(
         sources_texts,
-        ["Local files", "Plex", "Jellyfin", "Living Room NAS", "Media PC", "Music", "Electronic", "FORGET"],
+        [
+            "Local files",
+            "Plex",
+            "Jellyfin",
+            "Living Room NAS",
+            "Media PC",
+            "Music",
+            "Electronic",
+            "FORGET",
+            "Playback",
+            "Play on double-click",
+            "Start playing when double-clicking items in Sources to add them to a playlist.",
+        ],
         "12-sources",
     )
 
@@ -289,6 +301,48 @@ def scenario_settings_and_plex_servers(snap_dir, data_dir):
     )
 
 
+def scenario_sources_double_click_album_and_track(snap_dir, data_dir):
+    album_data = snap_dir.parent / "data-album"
+    track_data = snap_dir.parent / "data-track"
+    shutil.copytree(data_dir, album_data)
+    shutil.copytree(data_dir, track_data)
+
+    # Case 1: Default playOnDoubleClick (true) + double-click album -> adds collapsible album entry and plays.
+    album_script = (
+        f"{PREFS};tick:2;"
+        f"down:100:768;up:100:768;tick:2;"
+        f"down:200:792:1;up:200:792:1;down:200:792:2;up:200:792:2;tick:30;"
+        f"snap:dbl-album"
+    )
+    run_script(snap_dir, album_data, album_script)
+
+    album_texts = parse_svg_texts(snap_dir / "dbl-album.svg")
+    assert_contains_all(
+        album_texts,
+        ["Album · Juno Halvorsen", "Shipping Forecast", "Server playlists are read-only; added"],
+        "dbl-album",
+    )
+    assert_contains_none(album_texts, ["No track"], "dbl-album")
+
+    # Case 2: playOnDoubleClick=0 + double-click individual track -> adds single track entry and does NOT play.
+    track_script = (
+        f"{PREFS};pref:playOnDoubleClick=0;tick:2;"
+        f"down:100:768;up:100:768;tick:2;"
+        f"down:58:792;up:58:792;tick:2;"
+        f"down:200:813:1;up:200:813:1;down:200:813:2;up:200:813:2;tick:10;"
+        f"snap:dbl-track"
+    )
+    run_script(snap_dir, track_data, track_script)
+
+    track_texts = parse_svg_texts(snap_dir / "dbl-track.svg")
+    assert_contains_all(
+        track_texts,
+        ["No track", "Shipping Forecast", "Juno Halvorsen · Coastline Radio", "Server playlists are read-only; added"],
+        "dbl-track",
+    )
+    assert_contains_none(track_texts, ["Album · Juno Halvorsen"], "dbl-track")
+
+
 SCENARIOS = [
     ("start_and_playback", scenario_start_and_playback),
     ("visualisers", scenario_visualisers),
@@ -296,6 +350,7 @@ SCENARIOS = [
     ("playlist_picker_and_menu", scenario_playlist_picker_and_menu),
     ("sources_panel_and_collapse", scenario_sources_panel_and_collapse),
     ("settings_and_plex_servers", scenario_settings_and_plex_servers),
+    ("sources_double_click_album_and_track", scenario_sources_double_click_album_and_track),
 ]
 
 

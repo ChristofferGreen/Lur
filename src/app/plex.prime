@@ -511,7 +511,28 @@ app_plex_drawSettings([Lur mut] app) {
                               app.scanned.count(), app_plex_sourceSummary(app, 0), lcd, app.now)
   app_plex_drawServerCard(app, 1)
   app_plex_drawServerCard(app, 2)
+  app_plex_drawPlaybackCard(app, lcd)
   app.settings.drawFooter(lcd)
+}
+
+// The Playback preferences card below the source cards.
+[effects(heap_alloc)]
+app_plex_drawPlaybackCard([Lur mut] app, [u64] lcd) {
+  [Painter] p{app.settings.paint}
+  [f64] top{settings_card_top(3, app.settings.plexExtra())}
+  [f64] x{12.0f64}
+  [f64] width{settings_width() - 24.0f64}
+  [f64] height{76.0f64}
+  [f64] glide{ease_out(app.settings.playOnDoubleClickGlide)}
+  app.settings.drawPlate(top, height)
+  p.round(x + 1.0f64, top + 1.0f64, 3.0f64, height - 2.0f64, 1.5f64, with_alpha(lcd, 0.22f64 + 0.78f64 * glide))
+  [u64] glyph{mix_color(text_dim(), text_bright(), glide)}
+  p.canvas.triangle(x + 17.0f64, top + 10.5f64, x + 27.0f64, top + 16.0f64, x + 17.0f64, top + 21.5f64, glyph)
+  p.text(x + 40.0f64, top + 21.0f64, 13.5f64, 600, text_bright(), stringFrom("Playback"))
+  p.text(x + 14.0f64, top + 52.0f64, 12.5f64, 500, text_bright(), stringFrom("Play on double-click"))
+  p.text(x + 14.0f64, top + 67.0f64, 11.5f64, 400, text_dim(),
+         stringFrom("Start playing when double-clicking items in Sources to add them to a playlist."))
+  app.settings.drawSwitch(x + width - 12.0f64 - 30.0f64, top + 46.5f64, glide, lcd, HitKind.setPlayOnDoubleClick, 0)
 }
 
 // The card of a server source (1 Plex, 2 Jellyfin): delegates drawing to `SettingsState`.

@@ -135,7 +135,7 @@ input_mouse_down([Lur mut] app, [f64] x, [f64] y, [i32] clicks, [i32] modifiers)
   if(hit.kind == HitKind.navAlbum || hit.kind == HitKind.navArtist || hit.kind == HitKind.navTrack) {
     app.navSelection = hit.key
     if(clicks >= 2) {
-      app.addFromPanel(hit.kind, hit.index, true)
+      app.addFromPanel(hit.kind, hit.index, app.playOnDoubleClick)
       app.pressed = HitKind.none
     }
   }
@@ -573,13 +573,15 @@ input_drop_dragged([Lur mut] app) {
   app.addFromPanel(kind, app.dragSource, true)
 }
 
-// Adds a track, an album, an artist's albums or a playlist's entries to the end of the shown playlist and plays the
-// first of them. A playlist from a server is changed there (Plex keeps it), so only Lur's own take additions here.
+// Adds a track, an album, an artist's albums or a playlist's entries to the end of the shown playlist and, when
+// `play` is true, plays the first of them. A playlist from a server is changed there (Plex keeps it), so only
+// Lur's own take additions here.
 [effects(heap_alloc, channel)]
 input_add_from_panel([Lur mut] app, [HitKind] kind, [i32] index, [bool] play) {
   [mut] at{app.shownIndex()}
+  [bool mut] serverReadOnly{false}
   if(at >= 0 && app.playlists[at].source != SourceKind.local) {
-    app.showFlash(stringFrom("Server playlists are read-only here; added to a new playlist instead"))
+    serverReadOnly = true
     at = -1
   }
   if(at < 0) {
@@ -618,8 +620,13 @@ input_add_from_panel([Lur mut] app, [HitKind] kind, [i32] index, [bool] play) {
     }
     what = stringFrom("the tracks of “") + own(app.playlists[index].name) + stringFrom("”")
   }
-  app.showFlash(stringFrom("Added ") + what + stringFrom(" to “") + own(app.playlists[app.shownIndex()].name) +
-                 stringFrom("”"))
+  if(serverReadOnly) {
+    app.showFlash(stringFrom("Server playlists are read-only; added ") + what + stringFrom(" to “") +
+                  own(app.playlists[app.shownIndex()].name) + stringFrom("”"))
+  } else {
+    app.showFlash(stringFrom("Added ") + what + stringFrom(" to “") + own(app.playlists[app.shownIndex()].name) +
+                  stringFrom("”"))
+  }
   if(play) {
     app.playAt(id, start)
   } else {

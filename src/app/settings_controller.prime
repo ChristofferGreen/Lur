@@ -242,6 +242,12 @@ app_settings_settingsUp([Lur mut] app, [f64] x, [f64] y) {
       app_library_paging_setPlexShelf(app, index, app.plexShelves[index].on == 0)
     }
   }
+  if(pressed == HitKind.setPlayOnDoubleClick) {
+    app.playOnDoubleClick = !app.playOnDoubleClick
+    app.dirty = true
+    app_persistence_savePreferences(app)
+    app_playback_ensureTimer(app)
+  }
   if(pressed == HitKind.setServer) {
     app_plex_plexChoose(app, index)
   }

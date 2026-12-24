@@ -44,6 +44,8 @@ Lur() {
   [bool mut] plexSorted{true}
   // How the seek bar looks, chosen in its context menu (a right click on it).
   [SeekBarConfig mut] seekBar{SeekBarConfig{}}
+  // Whether double-clicking an item in Sources also starts playback after adding it to the playlist.
+  [bool mut] playOnDoubleClick{true}
   // What Lur tells the Plex server of playback (see "Telling Plex what plays"): the track it last told of, which
   // start of it (startTrack counts them), and in which state; when it
   // told; how far that track had got and how long it is; whether it played to its end. `halted` is Stop, which

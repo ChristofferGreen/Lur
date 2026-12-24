@@ -458,8 +458,8 @@ playlist_draw_row([Lur mut] app, [i32] r, [f64] x, [f64] y, [f64] width, [f64] h
     }
     [Album] album{app.library.albums[row.album]}
     p.text(textX, y + 18.5f64, 12.5f64, 600, titleInk, p.fit(album.title, 12.5f64, 600, right - textX))
-    [String] sub{stringFrom("Album · ") + own(album.artist) + stringFrom(" · ") + stringFromI32(album.count) +
-                 stringFrom(" tracks")}
+    [String] sub{stringFrom("Album · ") + own(album.artist) + stringFrom(" · ") +
+                 counted(album.count, stringFrom("track"), stringFrom("tracks"))}
     p.text(textX, y + 33.0f64, 11.0f64, 400, text_dim(), p.fit(sub, 11.0f64, 400, right - textX))
     app.addHit(x + 32.0f64, y, width - 32.0f64, height, HitKind.listRow, r, 0)
     return()

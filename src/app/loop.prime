@@ -27,6 +27,11 @@ app_loop_start([Lur mut] app, [u64] window) {
       app.settings.switchGlide.push(0.0f64)
     }
   }
+  if(app.playOnDoubleClick) {
+    app.settings.playOnDoubleClickGlide = 1.0f64
+  } else {
+    app.settings.playOnDoubleClickGlide = 0.0f64
+  }
   app_persistence_loadPlaylists(app)
   app_playback_loadRatings(app)
   app_persistence_loadSession(app)
